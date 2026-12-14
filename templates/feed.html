@@ -1,0 +1,15 @@
+{% import "macros.html" as fm %}
+<ul class="feed">
+{% for e in feed %}
+  <li class="ev-{{ e.kind }}">
+    <span class="when muted">{{ e.created_at|ago }}</span>
+    {{ fm.author(e.author) }}
+    {% if e.project_slug %}<a class="proj" href="/p/{{ e.project_slug }}">{{ e.project_slug }}</a>{% endif %}
+    {% if e.task_id %}<a href="/t/{{ e.task_id }}#e{{ e.id }}">#{{ e.task_id }} {{ e.task_title }}</a>{% endif %}
+    <span class="kind">{{ e.kind|ev_label }}</span>
+    <span class="clip">{{ e.body|truncate(140) }}</span>
+  </li>
+{% else %}
+  <li class="muted">{{ t("feed.empty") }}</li>
+{% endfor %}
+</ul>

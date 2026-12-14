@@ -1,0 +1,72 @@
+{% extends "base.html" %}
+{% import "macros.html" as m %}
+{% block title %}{{ project.name }} · Harness{% endblock %}
+{% block main_class %}wide{% endblock %}
+{% block content %}
+<div class="row between head">
+  <div>
+    <h1>{{ project.name }} <span class="muted small">{{ project.slug }}</span></h1>
+    <div class="row small">
+      <span>{{ done }}/{{ counted }} {{ t("common.done_of") }}</span>
+      <div class="bar inline"><span style="width: {% if counted > 0 %}{{ (100 * done / counted)|int }}{% else %}0{% endif %}%"></span></div>
+      <a href="/p/{{ project.slug }}/memory">{{ t("board.memory") }}</a>
+      <a href="/activity?project={{ project.slug }}">{{ t("board.activity") }}</a>
+      {% if project.repo_url %}<a href="{{ project.repo_url }}" target="_blank">⎇ Repo</a>{% endif %}
+    </div>
+  </div>
+  <div class="row">
+    <form method="post" action="/p/{{ project.slug }}/sort" class="inline" onsubmit="return confirm('{{ t("board.sort_confirm") }}')"><button>{{ t("board.sort_prio") }}</button></form>
+    <details class="pop right"><summary class="btn">{{ t("board.project") }}</summary>
+      <form method="post" action="/p/{{ project.slug }}/edit" class="stack">
+        <input type="hidden" name="slug" value="{{ project.slug }}">
+        <label>{{ t("common.name") }} <input name="name" value="{{ project.name }}"></label>
+        <label>{{ t("board.repo_url") }} <input name="repo_url" value="{{ project.repo_url }}"></label>
+        <label>{{ t("common.description") }} <textarea name="description" rows="5">{{ project.description }}</textarea></label>
+        <label class="check"><input type="checkbox" name="archived" {% if project.archived %}checked{% endif %}> {{ t("board.archived") }}</label>
+        <button class="primary">{{ t("common.save") }}</button>
+      </form>
+    </details>
+    <details class="pop right" {% if not open_tasks and not done %}open{% endif %}><summary class="btn primary">{{ t("board.new_task") }}</summary>
+      <form method="post" action="/p/{{ project.slug }}/tasks" enctype="multipart/form-data" class="stack wide-form">
+        <input name="title" placeholder="{{ t("board.title_ph") }}" required autofocus>
+        <textarea name="description" rows="6" placeholder="{{ t("board.desc_ph") }}"></textarea>
+        <textarea name="criteria" rows="3" placeholder="{{ t("board.criteria_ph") }}"></textarea>
+        <div class="row">
+          <label>{{ t("common.priority") }} <select name="priority">{% for p in [0,1,2,3] %}<option value="{{ p }}" {% if p == 2 %}selected{% endif %}>{{ p|prio }}</option>{% endfor %}</select></label>
+          <label>{{ t("board.depends_on") }} <input name="depends_on" placeholder="#12, #15" size="10"></label>
+        </div>
+        <div class="row">
+          <label class="check"><input type="checkbox" name="needs_review" checked> {{ t("board.needs_review") }}</label>
+          <label class="check"><input type="checkbox" name="auto"> {{ t("board.auto") }}</label>
+        </div>
+        {{ m.filedrop() }}
+        <button class="primary">{{ t("board.create_task") }}</button>
+      </form>
+    </details>
+  </div>
+</div>
+
+{% if project.description %}<details class="desc"><summary class="muted small">{{ t("board.project_desc") }}</summary><div class="md">{{ project.description|markdown }}</div></details>{% endif %}
+
+{% if handoff %}
+<div class="handoff small">
+  <strong>{{ t("board.last_handoff") }}</strong> · {{ m.author(handoff.author) }} · {{ handoff.created_at|ago }}
+  <div class="md">{{ handoff.summary|markdown }}</div>
+  {% if handoff.next_steps %}<div class="md"><strong>{{ t("board.next") }}</strong> {{ handoff.next_steps|markdown }}</div>{% endif %}
+</div>
+{% endif %}
+
+<p class="muted small">{{ t("board.drag_hint") }}</p>
+<div class="board" data-board>
+{% for col in columns %}
+  <div class="col col-{{ col.status }}" data-status="{{ col.status }}">
+    <h3>{{ col.label }} <span class="muted">{{ col.total }}</span></h3>
+    <div class="col-cards">
+    {% for x in col.tasks %}{{ m.card(x, false, loop.index if col.status == "todo" else none) }}{% endfor %}
+    </div>
+    {% if col.status == "done" and col.total > col.tasks|length %}<a class="small" href="?all_done=1">{{ t("board.show_all", n=col.total) }}</a>{% endif %}
+  </div>
+{% endfor %}
+</div>
+{% if cancelled %}<p class="muted small">{{ t("board.cancelled_hidden", n=cancelled) }}</p>{% endif %}
+{% endblock %}

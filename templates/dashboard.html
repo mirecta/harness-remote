@@ -1,0 +1,64 @@
+{% extends "base.html" %}
+{% import "macros.html" as m %}
+{% block content %}
+{% if questions or review %}
+<section class="attention">
+  <h2>{{ t("dash.waiting") }}</h2>
+  {% for q in questions %}
+  <div class="qbox">
+    <div class="small"><a href="/t/{{ q.task_id }}">#{{ q.task_id }} {{ q.task_title }}</a> · <span class="proj">{{ q.project_slug }}</span> · {{ m.author(q.asked_by) }} · {{ q.created_at|ago }}</div>
+    <div class="md">{{ q.question|markdown }}</div>
+    {{ m.answer_form(q) }}
+  </div>
+  {% endfor %}
+  {% if review %}
+  <h3>{{ t("dash.in_review") }}</h3>
+  <div class="cards">{% for x in review %}{{ m.card(x, true) }}{% endfor %}</div>
+  {% endif %}
+</section>
+{% endif %}
+
+<section>
+  <div class="row between"><h2>{{ t("dash.projects") }}</h2>
+    <details class="pop right"><summary class="btn">{{ t("dash.new_project") }}</summary>
+      <form method="post" action="/projects" class="stack">
+        <input name="slug" placeholder="{{ t("dash.slug_ph") }}" required pattern="[a-z0-9._\-]+">
+        <input name="name" placeholder="{{ t("common.name") }}">
+        <input name="repo_url" placeholder="{{ t("dash.repo_ph") }}">
+        <textarea name="description" placeholder="{{ t("dash.desc_ph") }}" rows="4"></textarea>
+        <button class="primary">{{ t("common.create") }}</button>
+      </form>
+    </details>
+  </div>
+  <div class="projects">
+  {% for p in projects %}
+    <a class="project{% if p.archived %} archived{% endif %}" href="/p/{{ p.slug }}">
+      <div class="row between"><strong>{{ p.name }}</strong><span class="muted small">{{ p.slug }}</span></div>
+      {% if p.description %}<div class="muted small clip">{{ p.description }}</div>{% endif %}
+      <div class="bar"><span style="width: {% if p.total > 0 %}{{ (100 * p.done / p.total)|int }}{% else %}0{% endif %}%"></span></div>
+      <div class="card-meta">
+        <span>{{ p.done }}/{{ p.total }} {{ t("common.done_of") }}</span>
+        {% if p.in_progress %}<span class="st-in_progress-t" title="{{ "in_progress"|status_label }}">▶ {{ p.in_progress }}</span>{% endif %}
+        {% if p.review %}<span class="st-review-t" title="{{ "review"|status_label }}">👁 {{ p.review }}</span>{% endif %}
+        {% if p.blocked %}<span class="warn" title="{{ "blocked"|status_label }}">⛔ {{ p.blocked }}</span>{% endif %}
+        {% if p.todo %}<span class="muted" title="{{ "todo"|status_label }}">○ {{ p.todo }}</span>{% endif %}
+      </div>
+    </a>
+  {% else %}
+    <p class="muted">{{ t("dash.no_projects") }}</p>
+  {% endfor %}
+  </div>
+</section>
+
+{% if active %}
+<section>
+  <h2>{{ t("dash.active") }}</h2>
+  <div class="cards">{% for x in active %}{{ m.card(x, true) }}{% endfor %}</div>
+</section>
+{% endif %}
+
+<section>
+  <h2>{{ t("dash.recent") }}</h2>
+  {% include "feed.html" %}
+</section>
+{% endblock %}

@@ -1,0 +1,57 @@
+{% macro author(a) -%}
+{%- if a == "human" -%}<span class="who human">👤 {{ t("common.you") }}</span>
+{%- elif a == "system" -%}<span class="who system">⚙ {{ t("common.system") }}</span>
+{%- else -%}<span class="who agent">🤖 {{ a }}</span>{%- endif -%}
+{%- endmacro %}
+
+{% macro status(s) -%}<span class="badge st-{{ s }}">{{ s|status_label }}</span>{%- endmacro %}
+
+{% macro prio(p) -%}{% if p < 2 %}<span class="prio p{{ p }}">{{ p|prio }}</span>{% elif p == 3 %}<span class="prio p3">{{ p|prio }}</span>{% endif %}{%- endmacro %}
+
+{% macro card(t_, show_project=false, pos=none) -%}
+<a class="card prio-{{ t_.priority }}" href="/t/{{ t_.id }}" draggable="true" data-id="{{ t_.id }}">
+  <div class="card-top">
+    {% if pos %}<span class="pos">{{ pos }}.</span>{% endif %}
+    <span class="num">#{{ t_.id }}</span>
+    {% if show_project %}<span class="proj">{{ t_.project_slug }}</span>{% endif %}
+    {{ prio(t_.priority) }}
+  </div>
+  <div class="card-title">{{ t_.title }}</div>
+  {% if t_.criteria_total > 0 %}
+  <div class="bar"><span style="width: {{ (100 * t_.criteria_done / t_.criteria_total)|int }}%"></span></div>
+  {% endif %}
+  <div class="card-meta">
+    {% if t_.assignee %}<span class="who agent">🤖 {{ t_.assignee }}</span>{% endif %}
+    {% if t_.criteria_total > 0 %}<span title="{{ t("card.criteria") }}">☑ {{ t_.criteria_done }}/{{ t_.criteria_total }}</span>{% endif %}
+    {% if t_.attachments > 0 %}<span title="{{ t("card.attachments") }}">🖼 {{ t_.attachments }}</span>{% endif %}
+    {% if t_.open_questions > 0 %}<span class="warn" title="{{ t("card.questions") }}">❓ {{ t_.open_questions }}</span>{% endif %}
+    {% if t_.open_deps > 0 %}<span class="muted" title="{{ t("card.deps") }}">⛓ {{ t_.open_deps }}</span>{% endif %}
+    {% if t_.auto %}<span class="muted" title="{{ t("card.auto") }}">⚡</span>{% endif %}
+  </div>
+</a>
+{%- endmacro %}
+
+{% macro thumb(a) -%}
+{% if a.mime is startingwith("image/") and a.mime != "image/svg+xml" %}
+<a class="thumb" href="/files/{{ a.id }}" target="_blank" title="{{ a.filename }}{% if a.caption %} — {{ a.caption }}{% endif %}"><img src="/files/{{ a.id }}" loading="lazy" alt="{{ a.filename }}"></a>
+{% else %}
+<a class="file" href="/files/{{ a.id }}" target="_blank">📎 {{ a.filename }} <span class="muted">{{ a.size|filesize }}</span></a>
+{% endif %}
+{%- endmacro %}
+
+{% macro filedrop(name="files") -%}
+<label class="drop" data-drop>
+  <input type="file" name="{{ name }}" multiple>
+  <span>{{ t("drop.hint") }}</span>
+  <div class="previews"></div>
+</label>
+{%- endmacro %}
+
+{% macro answer_form(q) -%}
+<form method="post" action="/t/{{ q.task_id }}/answer" class="row">
+  <input type="hidden" name="question_id" value="{{ q.id }}">
+  {% for o in q.options|fromjson %}<button name="answer" value="{{ o }}" class="opt">{{ o }}</button>{% endfor %}
+  <input name="answer" placeholder="{{ t("common.answer_ph") }}" class="grow">
+  <button class="primary">{{ t("common.answer") }}</button>
+</form>
+{%- endmacro %}

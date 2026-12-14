@@ -1,0 +1,476 @@
+//! MCP server over stdio (newline-delimited JSON-RPC 2.0).
+//! Agents start it through SSH: `ssh server harness mcp --agent <machine>`.
+
+use anyhow::{anyhow, bail, Result};
+use base64::Engine;
+use serde_json::{json, Value};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+use crate::images;
+use crate::store::{NewTask, Store, TaskPatch};
+
+const PROTOCOL_VERSIONS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
+
+pub async fn run(store: Store, agent: String) -> Result<()> {
+    let mut lines = BufReader::new(tokio::io::stdin()).lines();
+    let mut out = tokio::io::stdout();
+    let server = Server { store, agent };
+    while let Some(line) = lines.next_line().await? {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let msg: Value = match serde_json::from_str(&line) {
+            Ok(v) => v,
+            Err(e) => {
+                write(&mut out, &json!({"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":format!("parse error: {e}")}})).await?;
+                continue;
+            }
+        };
+        let batch = match msg {
+            Value::Array(items) => items,
+            other => vec![other],
+        };
+        for m in batch {
+            if let Some(resp) = server.handle(m).await {
+                write(&mut out, &resp).await?;
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn write(out: &mut tokio::io::Stdout, v: &Value) -> Result<()> {
+    let mut s = serde_json::to_string(v)?;
+    s.push('\n');
+    out.write_all(s.as_bytes()).await?;
+    out.flush().await?;
+    Ok(())
+}
+
+struct Server {
+    store: Store,
+    agent: String,
+}
+
+impl Server {
+    async fn handle(&self, msg: Value) -> Option<Value> {
+        let id = msg.get("id").cloned();
+        let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
+        let params = msg.get("params").cloned().unwrap_or(json!({}));
+        // Notifications and responses (no method or no id) need no reply.
+        let id = id?;
+        if method.is_empty() {
+            return None;
+        }
+        let result = match method {
+            "initialize" => Ok(self.initialize(&params)),
+            "ping" => Ok(json!({})),
+            "tools/list" => Ok(json!({"tools": tools()})),
+            "tools/call" => Ok(self.call(&params).await),
+            "resources/list" => Ok(json!({"resources": []})),
+            "prompts/list" => Ok(json!({"prompts": []})),
+            _ => Err(json!({"code": -32601, "message": format!("method not found: {method}")})),
+        };
+        Some(match result {
+            Ok(r) => json!({"jsonrpc":"2.0","id":id,"result":r}),
+            Err(e) => json!({"jsonrpc":"2.0","id":id,"error":e}),
+        })
+    }
+
+    fn initialize(&self, params: &Value) -> Value {
+        let requested = params.get("protocolVersion").and_then(Value::as_str).unwrap_or(PROTOCOL_VERSIONS[0]);
+        let version = if PROTOCOL_VERSIONS.contains(&requested) { requested } else { PROTOCOL_VERSIONS[0] };
+        json!({
+            "protocolVersion": version,
+            "capabilities": {"tools": {"listChanged": false}},
+            "serverInfo": {"name": "harness", "version": env!("CARGO_PKG_VERSION")},
+            "instructions": instructions(&self.store.cfg.ssh_command, &self.agent),
+        })
+    }
+
+    async fn call(&self, params: &Value) -> Value {
+        let name = params.get("name").and_then(Value::as_str).unwrap_or("");
+        let args = params.get("arguments").cloned().unwrap_or(json!({}));
+        if let Some(t) = args.get("task_id").and_then(Value::as_i64) {
+            let _ = self.store.heartbeat(t, &self.agent).await;
+        }
+        match self.dispatch(name, &args).await {
+            Ok(Reply::Json(v)) => json!({"content":[{"type":"text","text":serde_json::to_string_pretty(&v).unwrap_or_default()}],"isError":false}),
+            Ok(Reply::Text(t)) => json!({"content":[{"type":"text","text":t}],"isError":false}),
+            Ok(Reply::Content(c)) => json!({"content":c,"isError":false}),
+            Err(e) => json!({"content":[{"type":"text","text":format!("Error: {e:#}")}],"isError":true}),
+        }
+    }
+
+    async fn dispatch(&self, name: &str, a: &Value) -> Result<Reply> {
+        let s = &self.store;
+        let me = self.agent.as_str();
+        Ok(match name {
+            "get_context" => {
+                let p = s.project(&req_str(a, "project")?).await?;
+                Reply::Json(s.context(&p, me).await?)
+            }
+            "list_projects" => Reply::Json(json!(s.projects(opt_bool(a, "include_archived").unwrap_or(false)).await?)),
+            "create_project" => {
+                let p = s
+                    .create_project(&req_str(a, "slug")?, &opt_str(a, "name").unwrap_or_default(), &opt_str(a, "description").unwrap_or_default(), &opt_str(a, "repo_url").unwrap_or_default(), me)
+                    .await?;
+                Reply::Json(json!(p))
+            }
+            "list_tasks" => {
+                let p = s.project(&req_str(a, "project")?).await?;
+                Reply::Json(json!(s.tasks(Some(p.id), &vec_str(a, "status")).await?))
+            }
+            "get_task" => Reply::Json(s.task_detail(req_i64(a, "task_id")?).await?),
+            "create_task" => {
+                let p = s.project(&req_str(a, "project")?).await?;
+                let t = s
+                    .create_task(
+                        &p,
+                        NewTask {
+                            title: req_str(a, "title")?,
+                            description: opt_str(a, "description").unwrap_or_default(),
+                            priority: opt_i64(a, "priority"),
+                            needs_review: opt_bool(a, "needs_review"),
+                            auto: opt_bool(a, "auto"),
+                            criteria: vec_str(a, "criteria"),
+                            depends_on: vec_i64(a, "depends_on"),
+                        },
+                        me,
+                    )
+                    .await?;
+                Reply::Json(json!({"created": t.id, "title": t.title, "web": format!("{}/t/{}", s.cfg.base_url, t.id)}))
+            }
+            "update_task" => {
+                let id = req_i64(a, "task_id")?;
+                s.update_task(
+                    id,
+                    TaskPatch {
+                        title: opt_str(a, "title"),
+                        description: opt_str(a, "description"),
+                        priority: opt_i64(a, "priority"),
+                        needs_review: opt_bool(a, "needs_review"),
+                        auto: opt_bool(a, "auto"),
+                        branch: opt_str(a, "branch"),
+                        pr_url: opt_str(a, "pr_url"),
+                        add_criteria: vec_str(a, "add_criteria"),
+                        add_depends_on: vec_i64(a, "add_depends_on"),
+                        remove_depends_on: vec_i64(a, "remove_depends_on"),
+                    },
+                    me,
+                )
+                .await?;
+                Reply::Json(s.task_detail(id).await?)
+            }
+            "claim_task" => {
+                let t = s.claim(req_i64(a, "task_id")?, me).await?;
+                Reply::Json(json!({"claimed": t.id, "lease_until": t.lease_until, "suggested_branch": branch_name(t.id, &t.title), "task": s.task_detail(t.id).await?}))
+            }
+            "claim_next" => {
+                let p = s.project(&req_str(a, "project")?).await?;
+                match s.claim_next(&p, me, false).await? {
+                    Some(t) => Reply::Json(json!({"claimed": t.id, "lease_until": t.lease_until, "suggested_branch": branch_name(t.id, &t.title), "task": s.task_detail(t.id).await?})),
+                    None => Reply::Text("No ready task in this project (everything is done, held by someone, blocked or waiting on dependencies).".into()),
+                }
+            }
+            "post_progress" => {
+                let id = req_i64(a, "task_id")?;
+                for c in vec_i64(a, "check_criteria") {
+                    s.set_criterion(id, c, true, me).await?;
+                }
+                let msg = req_str(a, "message")?;
+                let t = s.task(id).await?;
+                s.event(Some(t.project_id), Some(id), "progress", me, &msg, json!({})).await?;
+                Reply::Text(format!("Progress recorded on #{id}."))
+            }
+            "check_criterion" => {
+                let id = req_i64(a, "task_id")?;
+                s.set_criterion(id, req_i64(a, "criterion_id")?, opt_bool(a, "done").unwrap_or(true), me).await?;
+                Reply::Json(json!(s.criteria(id).await?))
+            }
+            "ask_question" => {
+                let q = s.ask(req_i64(a, "task_id")?, me, &req_str(a, "question")?, &vec_str(a, "options")).await?;
+                Reply::Text(format!(
+                    "Question #{} sent{} and the task is now 'blocked'. Continue with other work that does not depend on the answer, \
+                     or call wait_for_answer with task_id to wait for it.",
+                    q.id,
+                    self.notified()
+                ))
+            }
+            "wait_for_answer" => {
+                let id = req_i64(a, "task_id")?;
+                let timeout = opt_i64(a, "timeout_seconds").unwrap_or(240).clamp(5, 600);
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(timeout as u64);
+                loop {
+                    let pending: Vec<_> = s.task_questions(id).await?.into_iter().filter(|q| q.answer.is_none()).collect();
+                    if pending.is_empty() {
+                        let qs = s.task_questions(id).await?;
+                        break Reply::Json(json!({"all_answered": true, "questions": qs}));
+                    }
+                    if std::time::Instant::now() >= deadline {
+                        break Reply::Json(json!({"all_answered": false, "pending": pending,
+                            "hint": "Still unanswered. Do other work or call wait_for_answer again."}));
+                    }
+                    let _ = s.heartbeat(id, me).await;
+                    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                }
+            }
+            "finish_task" => {
+                let t = s.finish(req_i64(a, "task_id")?, me, &req_str(a, "summary")?).await?;
+                Reply::Text(if t.status == "review" {
+                    format!("Task #{} is now waiting for human review{}.", t.id, self.notified())
+                } else {
+                    format!("Task #{} is done.", t.id)
+                })
+            }
+            "release_task" => {
+                let t = s.release(req_i64(a, "task_id")?, me, &req_str(a, "reason")?).await?;
+                Reply::Text(format!("Task #{} released back to To do.", t.id))
+            }
+            "set_status" => {
+                let t = s.set_status(req_i64(a, "task_id")?, &req_str(a, "status")?, me, &opt_str(a, "note").unwrap_or_default()).await?;
+                Reply::Text(format!("Task #{} is now '{}'.", t.id, t.status))
+            }
+            "move_task" => {
+                let id = req_i64(a, "task_id")?;
+                let t = match (opt_str(a, "position"), opt_i64(a, "before_task_id")) {
+                    (_, Some(before)) => s.move_task(id, opt_str(a, "status").as_deref(), Some(before), me).await?,
+                    (Some(pos), None) => s.shift_task(id, &pos, me).await?,
+                    (None, None) => bail!("give position (top, up, down, bottom) or before_task_id"),
+                };
+                Reply::Text(format!("Task #{} moved ({}).", t.id, t.status))
+            }
+            "add_comment" => {
+                let id = req_i64(a, "task_id")?;
+                let t = s.task(id).await?;
+                s.event(Some(t.project_id), Some(id), "comment", me, &req_str(a, "body")?, json!({})).await?;
+                Reply::Text("Comment added.".into())
+            }
+            "view_attachment" => self.view_attachment(req_i64(a, "attachment_id")?).await?,
+            "attach_text" => {
+                let id = req_i64(a, "task_id")?;
+                let t = s.task(id).await?;
+                let caption = opt_str(a, "caption").unwrap_or_default();
+                let filename = req_str(a, "filename")?;
+                let ev = s.event(Some(t.project_id), Some(id), "comment", me, &format!("Attached `{filename}`{}", if caption.is_empty() { String::new() } else { format!(": {caption}") }), json!({})).await?;
+                let att = s.save_attachment(id, Some(ev), &filename, req_str(a, "content")?.as_bytes(), &caption, me).await?;
+                Reply::Text(format!("Attached as #{}.", att.id))
+            }
+            "search_memory" => {
+                let pid = match opt_str(a, "project") {
+                    Some(slug) => Some(s.project(&slug).await?.id),
+                    None => None,
+                };
+                Reply::Json(json!(s.search_memory(pid, &opt_str(a, "query").unwrap_or_default(), opt_str(a, "kind").as_deref()).await?))
+            }
+            "add_memory" => {
+                let pid = match opt_str(a, "project") {
+                    Some(slug) => Some(s.project(&slug).await?.id),
+                    None => None,
+                };
+                let m = s
+                    .add_memory(pid, &req_str(a, "kind")?, &req_str(a, "title")?, &req_str(a, "body")?, &opt_str(a, "tags").unwrap_or_default(), me, opt_i64(a, "supersedes"))
+                    .await?;
+                Reply::Text(format!("Saved {} #{}.", m.kind, m.id))
+            }
+            "update_memory" => {
+                let m = s.memory(req_i64(a, "memory_id")?).await?;
+                let m = s
+                    .update_memory(
+                        m.id,
+                        &opt_str(a, "title").unwrap_or(m.title.clone()),
+                        &opt_str(a, "body").unwrap_or(m.body.clone()),
+                        &opt_str(a, "tags").unwrap_or(m.tags.clone()),
+                        &opt_str(a, "status").unwrap_or(m.status.clone()),
+                        me,
+                    )
+                    .await?;
+                Reply::Json(json!(m))
+            }
+            "write_handoff" => {
+                let p = s.project(&req_str(a, "project")?).await?;
+                s.add_handoff(&p, opt_i64(a, "task_id"), me, &req_str(a, "summary")?, &opt_str(a, "next_steps").unwrap_or_default()).await?;
+                Reply::Text("Handoff saved. The next session on any machine will see it in get_context.".into())
+            }
+            "link_commit" => {
+                s.link_commit(req_i64(a, "task_id")?, me, &req_str(a, "sha")?, &req_str(a, "message")?, opt_str(a, "branch").as_deref(), opt_str(a, "url").as_deref())
+                    .await?;
+                Reply::Text("Commit linked.".into())
+            }
+            "report_usage" => {
+                s.add_usage(req_i64(a, "task_id")?, me, opt_i64(a, "input_tokens").unwrap_or(0), opt_i64(a, "output_tokens").unwrap_or(0), a.get("cost_usd").and_then(Value::as_f64).unwrap_or(0.0))
+                    .await?;
+                Reply::Text("Usage recorded.".into())
+            }
+            _ => bail!("unknown tool '{name}'"),
+        })
+    }
+
+    fn notified(&self) -> &'static str {
+        let n = &self.store.cfg.notify;
+        if n.ntfy_url.is_some() || n.telegram_bot_token.is_some() { " (the human got a push notification)" } else { "" }
+    }
+
+    async fn view_attachment(&self, id: i64) -> Result<Reply> {
+        let att = self.store.attachment(id).await?;
+        let bytes = self.store.read_attachment(&att).await?;
+        let header = format!(
+            "Attachment #{} `{}` ({}, {} bytes) by {} at {}{}",
+            att.id,
+            att.filename,
+            att.mime,
+            att.size,
+            att.author,
+            att.created_at,
+            if att.caption.is_empty() { String::new() } else { format!("\nCaption: {}", att.caption) }
+        );
+        if att.mime.starts_with("image/") && att.mime != "image/svg+xml" {
+            let max = self.store.cfg.agent_image_max_px;
+            let (data, mime) = tokio::task::spawn_blocking(move || images::for_agent(&bytes, max)).await??;
+            return Ok(Reply::Content(vec![
+                json!({"type":"text","text":header}),
+                json!({"type":"image","data":base64::engine::general_purpose::STANDARD.encode(data),"mimeType":mime}),
+            ]));
+        }
+        if bytes.len() <= 256 * 1024 {
+            if let Ok(text) = String::from_utf8(bytes) {
+                return Ok(Reply::Text(format!("{header}\n\n{text}")));
+            }
+        }
+        Ok(Reply::Text(format!("{header}\n\n(binary file, not shown; download it from {}/files/{})", self.store.cfg.base_url, att.id)))
+    }
+}
+
+enum Reply {
+    Json(Value),
+    Text(String),
+    Content(Vec<Value>),
+}
+
+pub fn branch_name(id: i64, title: &str) -> String {
+    let mut slug = String::new();
+    for c in title.to_lowercase().chars() {
+        let c = match c {
+            'á' | 'ä' => 'a',
+            'č' => 'c',
+            'ď' => 'd',
+            'é' | 'ě' => 'e',
+            'í' => 'i',
+            'ľ' | 'ĺ' => 'l',
+            'ň' => 'n',
+            'ó' | 'ô' => 'o',
+            'ŕ' | 'ř' => 'r',
+            'š' => 's',
+            'ť' => 't',
+            'ú' | 'ů' => 'u',
+            'ý' => 'y',
+            'ž' => 'z',
+            c => c,
+        };
+        if c.is_ascii_alphanumeric() {
+            slug.push(c);
+        } else if !slug.ends_with('-') {
+            slug.push('-');
+        }
+    }
+    let slug: String = slug.trim_matches('-').chars().take(40).collect();
+    format!("task/{id}-{}", slug.trim_end_matches('-'))
+}
+
+// ---------------------------------------------------------------- arg helpers
+
+fn req_str(a: &Value, k: &str) -> Result<String> {
+    opt_str(a, k).filter(|s| !s.trim().is_empty()).ok_or_else(|| anyhow!("missing required argument '{k}'"))
+}
+fn opt_str(a: &Value, k: &str) -> Option<String> {
+    a.get(k).and_then(|v| match v {
+        Value::String(s) => Some(s.clone()),
+        Value::Number(n) => Some(n.to_string()),
+        _ => None,
+    })
+}
+fn req_i64(a: &Value, k: &str) -> Result<i64> {
+    opt_i64(a, k).ok_or_else(|| anyhow!("missing or invalid integer argument '{k}'"))
+}
+fn opt_i64(a: &Value, k: &str) -> Option<i64> {
+    a.get(k).and_then(|v| v.as_i64().or_else(|| v.as_str().and_then(|s| s.trim().trim_start_matches('#').parse().ok())))
+}
+fn opt_bool(a: &Value, k: &str) -> Option<bool> {
+    a.get(k).and_then(|v| v.as_bool().or_else(|| v.as_str().map(|s| s == "true")))
+}
+fn vec_str(a: &Value, k: &str) -> Vec<String> {
+    match a.get(k) {
+        Some(Value::Array(v)) => v.iter().filter_map(|x| x.as_str().map(String::from)).collect(),
+        Some(Value::String(s)) if !s.is_empty() => vec![s.clone()],
+        _ => vec![],
+    }
+}
+fn vec_i64(a: &Value, k: &str) -> Vec<i64> {
+    match a.get(k) {
+        Some(Value::Array(v)) => v.iter().filter_map(|x| x.as_i64()).collect(),
+        Some(Value::Number(n)) => n.as_i64().into_iter().collect(),
+        _ => vec![],
+    }
+}
+
+// ----------------------------------------------------------- tool definitions
+
+fn tool(name: &str, description: &str, props: Value, required: &[&str]) -> Value {
+    json!({"name": name, "description": description,
+           "inputSchema": {"type": "object", "properties": props, "required": required}})
+}
+
+fn tools() -> Vec<Value> {
+    let project = json!({"type":"string","description":"Project slug"});
+    let task_id = json!({"type":"integer","description":"Task id (the number shown as #id)"});
+    vec![
+        tool("get_context", "Start of every session: project memory (decisions, conventions, gotchas), last handoffs, your tasks, ready tasks, recent human feedback.", json!({"project": project}), &["project"]),
+        tool("list_projects", "List projects with task counts.", json!({"include_archived":{"type":"boolean"}}), &[]),
+        tool("create_project", "Create a project. Only when the human asked for it or confirmed.", json!({"slug":{"type":"string"},"name":{"type":"string"},"description":{"type":"string"},"repo_url":{"type":"string"}}), &["slug"]),
+        tool("list_tasks", "List tasks of a project in board order (To do order = the human's priority), optionally filtered by status.", json!({"project": project, "status":{"type":"array","items":{"type":"string","enum":["todo","in_progress","blocked","review","done","cancelled"]}}}), &["project"]),
+        tool("get_task", "Full task: description, acceptance criteria, dependencies, questions and answers, attachments (images!), timeline incl. human review feedback.", json!({"task_id": task_id}), &["task_id"]),
+        tool("create_task", "Create a task. priority 0=urgent 1=high 2=normal 3=low. criteria = acceptance criteria checklist.", json!({"project": project, "title":{"type":"string"}, "description":{"type":"string","description":"Markdown"}, "priority":{"type":"integer","minimum":0,"maximum":3}, "criteria":{"type":"array","items":{"type":"string"}}, "depends_on":{"type":"array","items":{"type":"integer"}}, "needs_review":{"type":"boolean","description":"Default true: finishing sends it to human review"}, "auto":{"type":"boolean","description":"May be picked up by an autonomous worker"}}), &["project","title"]),
+        tool("update_task", "Edit a task: title, description, priority, add criteria, dependencies, git branch / PR url.", json!({"task_id": task_id, "title":{"type":"string"}, "description":{"type":"string"}, "priority":{"type":"integer"}, "add_criteria":{"type":"array","items":{"type":"string"}}, "add_depends_on":{"type":"array","items":{"type":"integer"}}, "remove_depends_on":{"type":"array","items":{"type":"integer"}}, "branch":{"type":"string"}, "pr_url":{"type":"string"}, "needs_review":{"type":"boolean"}, "auto":{"type":"boolean"}}), &["task_id"]),
+        tool("claim_task", "Take a task before working on it (sets it In progress with a lease). Any tool call with this task_id renews the lease.", json!({"task_id": task_id}), &["task_id"]),
+        tool("claim_next", "Claim the most important ready task of the project.", json!({"project": project}), &["project"]),
+        tool("post_progress", "Record progress on a task the human can follow; optionally check off criteria ids.", json!({"task_id": task_id, "message":{"type":"string","description":"Markdown"}, "check_criteria":{"type":"array","items":{"type":"integer"}}}), &["task_id","message"]),
+        tool("check_criterion", "Check (or uncheck with done=false) an acceptance criterion.", json!({"task_id": task_id, "criterion_id":{"type":"integer"}, "done":{"type":"boolean"}}), &["task_id","criterion_id"]),
+        tool("ask_question", "Ask the human a question; they get a push notification and the task becomes blocked until answered.", json!({"task_id": task_id, "question":{"type":"string"}, "options":{"type":"array","items":{"type":"string"},"description":"Optional suggested answers"}}), &["task_id","question"]),
+        tool("wait_for_answer", "Wait (up to timeout_seconds, default 240) until all questions on the task are answered.", json!({"task_id": task_id, "timeout_seconds":{"type":"integer"}}), &["task_id"]),
+        tool("finish_task", "Work is done: all criteria must be checked. Moves the task to human review (or done). Attach screenshots first for UI work.", json!({"task_id": task_id, "summary":{"type":"string","description":"What was done, how, how to verify (markdown)"}}), &["task_id","summary"]),
+        tool("release_task", "Give a task back (cannot or should not continue).", json!({"task_id": task_id, "reason":{"type":"string"}}), &["task_id","reason"]),
+        tool("set_status", "Force a status (e.g. cancelled). Prefer claim/finish/release.", json!({"task_id": task_id, "status":{"type":"string","enum":["todo","in_progress","blocked","review","done","cancelled"]}, "note":{"type":"string"}}), &["task_id","status"]),
+        tool("move_task", "Reorder a task within its board column (the To do order is the human's priority; claim_next takes the top). Only reorder when the human asked for it or when planning a set of new tasks.", json!({"task_id": task_id, "position":{"type":"string","enum":["top","up","down","bottom"]}, "before_task_id":{"type":"integer","description":"Place directly before this task instead"}}), &["task_id"]),
+        tool("add_comment", "Plain comment on a task.", json!({"task_id": task_id, "body":{"type":"string"}}), &["task_id","body"]),
+        tool("view_attachment", "Look at an attachment (images are returned as images you can see, text files as text).", json!({"attachment_id":{"type":"integer"}}), &["attachment_id"]),
+        tool("attach_text", "Attach a small generated text file (svg, md, log, json) to a task. For images/binary files use the upload command over SSH (see instructions).", json!({"task_id": task_id, "filename":{"type":"string"}, "content":{"type":"string"}, "caption":{"type":"string"}}), &["task_id","filename","content"]),
+        tool("search_memory", "Search shared memory (decisions, conventions, gotchas, glossary, notes) of a project plus global memory.", json!({"query":{"type":"string"}, "project": project, "kind":{"type":"string","enum":["decision","convention","gotcha","glossary","note"]}}), &[]),
+        tool("add_memory", "Save durable knowledge for all future sessions on all machines. decision = what was chosen, why, alternatives rejected. Omit project for global memory (applies to all projects).", json!({"kind":{"type":"string","enum":["decision","convention","gotcha","glossary","note"]}, "title":{"type":"string"}, "body":{"type":"string","description":"Markdown"}, "tags":{"type":"string","description":"comma separated"}, "project": project, "supersedes":{"type":"integer","description":"id of the memory this replaces"}}), &["kind","title","body"]),
+        tool("update_memory", "Edit a memory entry or set its status (active, superseded, archived).", json!({"memory_id":{"type":"integer"}, "title":{"type":"string"}, "body":{"type":"string"}, "tags":{"type":"string"}, "status":{"type":"string","enum":["active","superseded","archived"]}}), &["memory_id"]),
+        tool("write_handoff", "End of session: where you stopped and what is next, so a session on another machine can continue.", json!({"project": project, "summary":{"type":"string"}, "next_steps":{"type":"string"}, "task_id": task_id}), &["project","summary"]),
+        tool("link_commit", "Link a git commit (and branch) to a task.", json!({"task_id": task_id, "sha":{"type":"string"}, "message":{"type":"string"}, "branch":{"type":"string"}, "url":{"type":"string"}}), &["task_id","sha","message"]),
+        tool("report_usage", "Add token usage / cost spent on a task (if known).", json!({"task_id": task_id, "input_tokens":{"type":"integer"}, "output_tokens":{"type":"integer"}, "cost_usd":{"type":"number"}}), &["task_id"]),
+    ]
+}
+
+fn instructions(ssh: &str, agent: &str) -> String {
+    format!(
+        r#"Harness = shared task board + memory across all of the user's machines. You are agent "{agent}".
+
+Project: the slug is in the file `.harness` at the repo root (first line). If missing, call list_projects and match the repo directory name; if nothing matches, ask the user before create_project.
+
+Workflow:
+1. At the start of a session call get_context(project). Follow its memory (decisions, conventions, gotchas) and read the last handoff and recent human feedback.
+2. Before working on a task, claim_task (or claim_next, which takes the top of the To do column — the human orders that column by priority). Read it with get_task; look at every image attachment with view_attachment (mockups, references, review screenshots).
+3. While working: post_progress at meaningful steps, check acceptance criteria as you meet them, link_commit for commits (suggested branch task/<id>-<slug>). Your lease lasts a limited time and is renewed by any call with the task_id.
+4. Unsure about a product/design decision? ask_question instead of guessing, then continue elsewhere or wait_for_answer.
+5. UI / graphics work: take screenshots of the result and upload them (see below) before finish_task, so the human can review visually.
+6. finish_task with a summary (what, how to verify). Review feedback comes back as a 'review' event and the task returns to todo.
+7. Record lasting decisions/conventions/gotchas with add_memory (search_memory first to avoid duplicates; use supersedes when one changes).
+8. Before the session ends, write_handoff.
+
+Uploading images or files from your machine (run in your shell, one file per command; stdin is streamed over SSH):
+  {ssh} upload --task <id> --name shot.png --caption "what it shows" < path/to/shot.png
+It prints the attachment id. Use it for screenshots of UI work, before/after images, generated assets."#
+    )
+}

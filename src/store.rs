@@ -1,0 +1,1080 @@
+//! All persistence and business rules. MCP, web and CLI only call into this.
+
+use std::str::FromStr;
+
+use anyhow::{anyhow, bail, Context, Result};
+use chrono::{Duration, Utc};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
+use sqlx::SqlitePool;
+
+use crate::config::Config;
+use crate::model::*;
+use crate::notify;
+
+pub const HUMAN: &str = "human";
+
+pub fn now() -> String {
+    Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string()
+}
+
+fn in_minutes(m: i64) -> String {
+    (Utc::now() + Duration::minutes(m)).format("%Y-%m-%dT%H:%M:%SZ").to_string()
+}
+
+pub fn sha256_hex(s: &str) -> String {
+    hex::encode(Sha256::digest(s.as_bytes()))
+}
+
+pub fn random_token() -> String {
+    use rand::RngCore;
+    let mut b = [0u8; 32];
+    rand::thread_rng().fill_bytes(&mut b);
+    hex::encode(b)
+}
+
+/// Adds the time since `started_at` to `work_seconds` and clears `started_at`.
+const STOP_CLOCK: &str = "work_seconds = work_seconds + COALESCE(CAST((julianday('now') - julianday(started_at)) * 86400 AS INTEGER), 0), started_at = NULL";
+
+/// SQL condition: the task (aliased `tasks`) has no unfinished dependencies.
+const DEPS_DONE: &str = "NOT EXISTS (SELECT 1 FROM task_deps d JOIN tasks t2 ON t2.id = d.depends_on WHERE d.task_id = tasks.id AND t2.status NOT IN ('done','cancelled'))";
+
+#[derive(Debug, Default, Clone)]
+pub struct NewTask {
+    pub title: String,
+    pub description: String,
+    pub priority: Option<i64>,
+    pub needs_review: Option<bool>,
+    pub auto: Option<bool>,
+    pub criteria: Vec<String>,
+    pub depends_on: Vec<i64>,
+}
+
+#[derive(Debug, Default, Clone)]
+pub struct TaskPatch {
+    pub title: Option<String>,
+    pub description: Option<String>,
+    pub priority: Option<i64>,
+    pub needs_review: Option<bool>,
+    pub auto: Option<bool>,
+    pub branch: Option<String>,
+    pub pr_url: Option<String>,
+    pub add_criteria: Vec<String>,
+    pub add_depends_on: Vec<i64>,
+    pub remove_depends_on: Vec<i64>,
+}
+
+#[derive(Clone)]
+pub struct Store {
+    pub pool: SqlitePool,
+    pub cfg: Config,
+}
+
+impl Store {
+    pub async fn open(cfg: Config) -> Result<Self> {
+        std::fs::create_dir_all(cfg.files_dir())
+            .with_context(|| format!("creating {}", cfg.files_dir().display()))?;
+        let opts = SqliteConnectOptions::from_str(&format!("sqlite://{}", cfg.db_path().display()))?
+            .create_if_missing(true)
+            .journal_mode(SqliteJournalMode::Wal)
+            .busy_timeout(std::time::Duration::from_secs(10))
+            .foreign_keys(true);
+        let pool = SqlitePoolOptions::new().max_connections(8).connect_with(opts).await?;
+        sqlx::migrate!("./migrations").run(&pool).await?;
+        Ok(Self { pool, cfg })
+    }
+
+    // ------------------------------------------------------------------ events
+
+    pub async fn event(
+        &self,
+        project_id: Option<i64>,
+        task_id: Option<i64>,
+        kind: &str,
+        author: &str,
+        body: &str,
+        data: Value,
+    ) -> Result<i64> {
+        let id = sqlx::query("INSERT INTO events (project_id, task_id, kind, author, body, data) VALUES (?,?,?,?,?,?)")
+            .bind(project_id)
+            .bind(task_id)
+            .bind(kind)
+            .bind(author)
+            .bind(body)
+            .bind(data.to_string())
+            .execute(&self.pool)
+            .await?
+            .last_insert_rowid();
+        if let Some(t) = task_id {
+            sqlx::query("UPDATE tasks SET updated_at = ? WHERE id = ?")
+                .bind(now())
+                .bind(t)
+                .execute(&self.pool)
+                .await?;
+        }
+        Ok(id)
+    }
+
+    async fn task_event(&self, task: &Task, kind: &str, author: &str, body: &str, data: Value) -> Result<i64> {
+        self.event(Some(task.project_id), Some(task.id), kind, author, body, data).await
+    }
+
+    pub async fn task_events(&self, task_id: i64) -> Result<Vec<Event>> {
+        Ok(sqlx::query_as("SELECT * FROM events WHERE task_id = ? ORDER BY id")
+            .bind(task_id)
+            .fetch_all(&self.pool)
+            .await?)
+    }
+
+    pub async fn feed(&self, project_id: Option<i64>, limit: i64) -> Result<Vec<FeedEvent>> {
+        Ok(sqlx::query_as(
+            "SELECT e.id, e.kind, e.author, e.body, e.created_at, e.task_id, t.title AS task_title, p.slug AS project_slug
+             FROM events e LEFT JOIN tasks t ON t.id = e.task_id LEFT JOIN projects p ON p.id = e.project_id
+             WHERE (?1 IS NULL OR e.project_id = ?1) AND e.kind != 'reorder' ORDER BY e.id DESC LIMIT ?2",
+        )
+        .bind(project_id)
+        .bind(limit)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    /// Monotonic "something changed" marker for UI auto-refresh.
+    pub async fn last_event_id(&self) -> Result<i64> {
+        Ok(sqlx::query_scalar("SELECT COALESCE(MAX(id), 0) FROM events").fetch_one(&self.pool).await?)
+    }
+
+    // ---------------------------------------------------------------- projects
+
+    pub async fn projects(&self, include_archived: bool) -> Result<Vec<ProjectSummary>> {
+        Ok(sqlx::query_as(
+            "SELECT p.id, p.slug, p.name, p.description, p.archived,
+               COALESCE(SUM(t.status = 'todo'), 0) AS todo,
+               COALESCE(SUM(t.status = 'in_progress'), 0) AS in_progress,
+               COALESCE(SUM(t.status = 'blocked'), 0) AS blocked,
+               COALESCE(SUM(t.status = 'review'), 0) AS review,
+               COALESCE(SUM(t.status = 'done'), 0) AS done,
+               COALESCE(SUM(t.status != 'cancelled'), 0) AS total
+             FROM projects p LEFT JOIN tasks t ON t.project_id = p.id
+             WHERE (?1 OR p.archived = 0)
+             GROUP BY p.id ORDER BY p.archived, p.name",
+        )
+        .bind(include_archived)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    pub async fn project(&self, slug: &str) -> Result<Project> {
+        sqlx::query_as("SELECT * FROM projects WHERE slug = ?")
+            .bind(slug)
+            .fetch_optional(&self.pool)
+            .await?
+            .ok_or_else(|| anyhow!("project '{slug}' does not exist (use create_project or list_projects)"))
+    }
+
+    pub async fn project_by_id(&self, id: i64) -> Result<Project> {
+        sqlx::query_as("SELECT * FROM projects WHERE id = ?")
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await?
+            .ok_or_else(|| anyhow!("project #{id} does not exist"))
+    }
+
+    pub async fn create_project(&self, slug: &str, name: &str, description: &str, repo_url: &str, author: &str) -> Result<Project> {
+        let slug = slug.trim().to_lowercase();
+        if slug.is_empty() || !slug.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.') {
+            bail!("project slug must be non-empty and contain only a-z, 0-9, '-', '_' or '.'");
+        }
+        let name = if name.trim().is_empty() { slug.as_str() } else { name.trim() };
+        let id = sqlx::query("INSERT INTO projects (slug, name, description, repo_url) VALUES (?,?,?,?)")
+            .bind(&slug)
+            .bind(name)
+            .bind(description)
+            .bind(repo_url)
+            .execute(&self.pool)
+            .await
+            .map_err(|e| anyhow!("cannot create project '{slug}': {e}"))?
+            .last_insert_rowid();
+        self.event(Some(id), None, "created", author, &format!("Project {name} created"), json!({})).await?;
+        self.project_by_id(id).await
+    }
+
+    pub async fn update_project(&self, id: i64, name: &str, description: &str, repo_url: &str, archived: bool) -> Result<()> {
+        sqlx::query("UPDATE projects SET name = ?, description = ?, repo_url = ?, archived = ? WHERE id = ?")
+            .bind(name)
+            .bind(description)
+            .bind(repo_url)
+            .bind(archived)
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    // ------------------------------------------------------------------- tasks
+
+    /// Returns expired claims to `todo`. Called opportunistically and by the server loop.
+    pub async fn expire_leases(&self) -> Result<()> {
+        let expired: Vec<(i64, i64)> = sqlx::query_as(&format!(
+            "UPDATE tasks SET status = 'todo', assignee = NULL, lease_until = NULL, {STOP_CLOCK}
+             WHERE status = 'in_progress' AND lease_until IS NOT NULL AND lease_until < ?
+             RETURNING id, project_id"
+        ))
+        .bind(now())
+        .fetch_all(&self.pool)
+        .await?;
+        for (id, project_id) in expired {
+            self.event(Some(project_id), Some(id), "release", "system", "Lease expired (no heartbeat), task returned to To do", json!({}))
+                .await?;
+        }
+        Ok(())
+    }
+
+    pub async fn task(&self, id: i64) -> Result<Task> {
+        sqlx::query_as("SELECT * FROM tasks WHERE id = ?")
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await?
+            .ok_or_else(|| anyhow!("task #{id} does not exist"))
+    }
+
+    pub async fn tasks(&self, project_id: Option<i64>, statuses: &[String]) -> Result<Vec<TaskListItem>> {
+        self.expire_leases().await?;
+        let rows: Vec<TaskListItem> = sqlx::query_as(&format!(
+            "SELECT t.id, t.project_id, p.slug AS project_slug, t.title, t.status, t.priority, t.assignee, t.lease_until,
+               t.auto, t.rank, t.updated_at,
+               (SELECT COUNT(*) FROM criteria c WHERE c.task_id = t.id) AS criteria_total,
+               (SELECT COUNT(*) FROM criteria c WHERE c.task_id = t.id AND c.done) AS criteria_done,
+               (SELECT COUNT(*) FROM attachments a WHERE a.task_id = t.id) AS attachments,
+               (SELECT COUNT(*) FROM questions q WHERE q.task_id = t.id AND q.answer IS NULL) AS open_questions,
+               (SELECT COUNT(*) FROM task_deps d JOIN tasks t2 ON t2.id = d.depends_on
+                  WHERE d.task_id = t.id AND t2.status NOT IN ('done','cancelled')) AS open_deps
+             FROM tasks t JOIN projects p ON p.id = t.project_id
+             WHERE (?1 IS NULL OR t.project_id = ?1)
+             ORDER BY t.rank, t.id"
+        ))
+        .bind(project_id)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(if statuses.is_empty() { rows } else { rows.into_iter().filter(|t| statuses.contains(&t.status)).collect() })
+    }
+
+    pub async fn create_task(&self, project: &Project, t: NewTask, author: &str) -> Result<Task> {
+        if t.title.trim().is_empty() {
+            bail!("task title must not be empty");
+        }
+        let priority = t.priority.unwrap_or(2).clamp(0, 3);
+        let rank = self.rank_for_new(project.id, priority).await?;
+        let id = sqlx::query("INSERT INTO tasks (project_id, title, description, priority, needs_review, auto, rank) VALUES (?,?,?,?,?,?,?)")
+            .bind(project.id)
+            .bind(t.title.trim())
+            .bind(&t.description)
+            .bind(priority)
+            .bind(t.needs_review.unwrap_or(true))
+            .bind(t.auto.unwrap_or(false))
+            .bind(rank)
+            .execute(&self.pool)
+            .await?
+            .last_insert_rowid();
+        for c in &t.criteria {
+            self.add_criterion(id, c).await?;
+        }
+        for d in &t.depends_on {
+            self.add_dep(id, *d).await?;
+        }
+        let task = self.task(id).await?;
+        self.task_event(&task, "created", author, &format!("Task created: {}", task.title), json!({})).await?;
+        Ok(task)
+    }
+
+    /// New tasks go to the To do column just above the first task with a lower priority.
+    async fn rank_for_new(&self, project_id: i64, priority: i64) -> Result<f64> {
+        let todo: Vec<(f64, i64)> = sqlx::query_as("SELECT rank, priority FROM tasks WHERE project_id = ? AND status = 'todo' ORDER BY rank, id")
+            .bind(project_id)
+            .fetch_all(&self.pool)
+            .await?;
+        let max: Option<f64> = sqlx::query_scalar("SELECT MAX(rank) FROM tasks WHERE project_id = ?").bind(project_id).fetch_one(&self.pool).await?;
+        Ok(match todo.iter().position(|(_, p)| *p > priority) {
+            Some(0) => todo[0].0 - 1000.0,
+            Some(i) => (todo[i - 1].0 + todo[i].0) / 2.0,
+            None => max.unwrap_or(0.0) + 1000.0,
+        })
+    }
+
+    /// Moves a task: optionally to another status column, placed right before `before`
+    /// (or at the end of the column when `before` is None).
+    pub async fn move_task(&self, id: i64, status: Option<&str>, before: Option<i64>, author: &str) -> Result<Task> {
+        let task = self.task(id).await?;
+        let status = status.unwrap_or(&task.status).to_string();
+        if status != task.status {
+            self.set_status(id, &status, author, "").await?;
+        }
+        let col: Vec<(i64, f64)> = sqlx::query_as("SELECT id, rank FROM tasks WHERE project_id = ? AND status = ? AND id != ? ORDER BY rank, id")
+            .bind(task.project_id)
+            .bind(&status)
+            .bind(id)
+            .fetch_all(&self.pool)
+            .await?;
+        let idx = before.and_then(|b| col.iter().position(|(i, _)| *i == b));
+        let rank = match idx {
+            Some(0) => col[0].1 - 1000.0,
+            Some(i) => (col[i - 1].1 + col[i].1) / 2.0,
+            None => col.last().map(|(_, r)| r + 1000.0).unwrap_or(task.rank),
+        };
+        sqlx::query("UPDATE tasks SET rank = ? WHERE id = ?").bind(rank).bind(id).execute(&self.pool).await?;
+        // Renumber when ranks get too close (after many moves between the same neighbours).
+        let tight: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM tasks a JOIN tasks b ON a.project_id = b.project_id AND a.id < b.id AND abs(a.rank - b.rank) < 0.001 WHERE a.project_id = ?",
+        )
+        .bind(task.project_id)
+        .fetch_one(&self.pool)
+        .await?;
+        if tight > 0 {
+            sqlx::query(
+                "UPDATE tasks SET rank = (SELECT 1000.0 * COUNT(*) FROM tasks t2 WHERE t2.project_id = tasks.project_id
+                   AND (t2.rank < tasks.rank OR (t2.rank = tasks.rank AND t2.id <= tasks.id))) WHERE project_id = ?",
+            )
+            .bind(task.project_id)
+            .execute(&self.pool)
+            .await?;
+        }
+        self.event(Some(task.project_id), None, "reorder", author, "", json!({"task": id})).await?;
+        self.task(id).await
+    }
+
+    /// Moves a task one step up/down or to the top/bottom of its column.
+    pub async fn shift_task(&self, id: i64, direction: &str, author: &str) -> Result<Task> {
+        let task = self.task(id).await?;
+        let col: Vec<i64> = sqlx::query_scalar("SELECT id FROM tasks WHERE project_id = ? AND status = ? ORDER BY rank, id")
+            .bind(task.project_id)
+            .bind(&task.status)
+            .fetch_all(&self.pool)
+            .await?;
+        let Some(pos) = col.iter().position(|i| *i == id) else { return Ok(task) };
+        let last = col.len() - 1;
+        // `before` = the task we will sit right in front of; None = end of column.
+        let before = match direction {
+            "top" if pos > 0 => Some(col[0]),
+            "up" if pos > 0 => Some(col[pos - 1]),
+            "down" if pos < last => col.get(pos + 2).copied(),
+            "bottom" if pos < last => None,
+            _ => return Ok(task),
+        };
+        self.move_task(id, None, before, author).await
+    }
+
+    /// Re-ranks the To do column by priority (stable within the same priority).
+    pub async fn sort_todo_by_priority(&self, project_id: i64) -> Result<()> {
+        let ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM tasks WHERE project_id = ? AND status = 'todo' ORDER BY priority, rank, id")
+            .bind(project_id)
+            .fetch_all(&self.pool)
+            .await?;
+        let base: f64 = sqlx::query_scalar("SELECT COALESCE(MIN(rank), 0) FROM tasks WHERE project_id = ? AND status = 'todo'")
+            .bind(project_id)
+            .fetch_one(&self.pool)
+            .await?;
+        for (i, id) in ids.iter().enumerate() {
+            sqlx::query("UPDATE tasks SET rank = ? WHERE id = ?").bind(base + 1000.0 * i as f64).bind(id).execute(&self.pool).await?;
+        }
+        self.event(Some(project_id), None, "reorder", HUMAN, "To do sorted by priority", json!({})).await?;
+        Ok(())
+    }
+
+    pub async fn update_task(&self, id: i64, p: TaskPatch, author: &str) -> Result<Task> {
+        let cur = self.task(id).await?;
+        let mut changed = Vec::new();
+        macro_rules! set {
+            ($field:ident, $col:literal) => {
+                if let Some(v) = p.$field.clone() {
+                    sqlx::query(concat!("UPDATE tasks SET ", $col, " = ? WHERE id = ?")).bind(v).bind(id).execute(&self.pool).await?;
+                    changed.push($col);
+                }
+            };
+        }
+        set!(title, "title");
+        set!(description, "description");
+        if let Some(pr) = p.priority {
+            sqlx::query("UPDATE tasks SET priority = ? WHERE id = ?").bind(pr.clamp(0, 3)).bind(id).execute(&self.pool).await?;
+            changed.push("priority");
+        }
+        set!(needs_review, "needs_review");
+        set!(auto, "auto");
+        set!(branch, "branch");
+        set!(pr_url, "pr_url");
+        for c in &p.add_criteria {
+            self.add_criterion(id, c).await?;
+            changed.push("criteria");
+        }
+        for d in &p.add_depends_on {
+            self.add_dep(id, *d).await?;
+            changed.push("dependencies");
+        }
+        for d in &p.remove_depends_on {
+            sqlx::query("DELETE FROM task_deps WHERE task_id = ? AND depends_on = ?").bind(id).bind(d).execute(&self.pool).await?;
+            changed.push("dependencies");
+        }
+        changed.dedup();
+        if !changed.is_empty() {
+            self.task_event(&cur, "edited", author, &format!("Edited: {}", changed.join(", ")), json!({})).await?;
+        }
+        self.task(id).await
+    }
+
+    /// Manual status change (web UI or agent override).
+    pub async fn set_status(&self, id: i64, status: &str, author: &str, note: &str) -> Result<Task> {
+        if !STATUSES.contains(&status) {
+            bail!("unknown status '{status}', expected one of {}", STATUSES.join(", "));
+        }
+        let task = self.task(id).await?;
+        let clear_lease = matches!(status, "todo" | "review" | "done" | "cancelled");
+        sqlx::query(&format!(
+            "UPDATE tasks SET status = ?1,
+               completed_at = CASE WHEN ?1 = 'done' THEN ?2 ELSE NULL END,
+               assignee = CASE WHEN ?3 THEN NULL ELSE assignee END,
+               lease_until = CASE WHEN ?3 THEN NULL ELSE lease_until END,
+               {STOP_CLOCK}
+             WHERE id = ?4"
+        ))
+        .bind(status)
+        .bind(now())
+        .bind(clear_lease)
+        .bind(id)
+        .execute(&self.pool)
+        .await?;
+        let mut body = format!("{} → {}", status_label(&task.status), status_label(status));
+        if !note.trim().is_empty() {
+            body.push_str("\n\n");
+            body.push_str(note.trim());
+        }
+        self.task_event(&task, "status", author, &body, json!({"from": task.status, "to": status})).await?;
+        self.task(id).await
+    }
+
+    pub async fn criteria(&self, task_id: i64) -> Result<Vec<Criterion>> {
+        Ok(sqlx::query_as("SELECT * FROM criteria WHERE task_id = ? ORDER BY position, id")
+            .bind(task_id)
+            .fetch_all(&self.pool)
+            .await?)
+    }
+
+    pub async fn add_criterion(&self, task_id: i64, text: &str) -> Result<i64> {
+        if text.trim().is_empty() {
+            bail!("criterion text must not be empty");
+        }
+        Ok(sqlx::query("INSERT INTO criteria (task_id, text, position) VALUES (?, ?, (SELECT COALESCE(MAX(position),0)+1 FROM criteria WHERE task_id = ?))")
+            .bind(task_id)
+            .bind(text.trim())
+            .bind(task_id)
+            .execute(&self.pool)
+            .await?
+            .last_insert_rowid())
+    }
+
+    pub async fn set_criterion(&self, task_id: i64, criterion_id: i64, done: bool, author: &str) -> Result<()> {
+        let c: Criterion = sqlx::query_as("SELECT * FROM criteria WHERE id = ? AND task_id = ?")
+            .bind(criterion_id)
+            .bind(task_id)
+            .fetch_optional(&self.pool)
+            .await?
+            .ok_or_else(|| anyhow!("criterion #{criterion_id} does not belong to task #{task_id}"))?;
+        if c.done == done {
+            return Ok(());
+        }
+        sqlx::query("UPDATE criteria SET done = ? WHERE id = ?").bind(done).bind(criterion_id).execute(&self.pool).await?;
+        let task = self.task(task_id).await?;
+        let mark = if done { "☑" } else { "☐" };
+        self.task_event(&task, "progress", author, &format!("{mark} {}", c.text), json!({"criterion": criterion_id, "done": done}))
+            .await?;
+        Ok(())
+    }
+
+    pub async fn delete_criterion(&self, task_id: i64, criterion_id: i64) -> Result<()> {
+        sqlx::query("DELETE FROM criteria WHERE id = ? AND task_id = ?").bind(criterion_id).bind(task_id).execute(&self.pool).await?;
+        Ok(())
+    }
+
+    async fn add_dep(&self, task_id: i64, depends_on: i64) -> Result<()> {
+        if task_id == depends_on {
+            bail!("a task cannot depend on itself");
+        }
+        let a = self.task(task_id).await?;
+        let b = self.task(depends_on).await?;
+        if a.project_id != b.project_id {
+            bail!("dependency #{depends_on} is in a different project");
+        }
+        // Reject cycles: does `depends_on` (transitively) depend on `task_id`?
+        let cycle: i64 = sqlx::query_scalar(
+            "WITH RECURSIVE up(id) AS (SELECT ?1 UNION SELECT d.depends_on FROM task_deps d JOIN up ON d.task_id = up.id)
+             SELECT COUNT(*) FROM up WHERE id = ?2",
+        )
+        .bind(depends_on)
+        .bind(task_id)
+        .fetch_one(&self.pool)
+        .await?;
+        if cycle > 0 {
+            bail!("dependency #{task_id} → #{depends_on} would create a cycle");
+        }
+        sqlx::query("INSERT OR IGNORE INTO task_deps (task_id, depends_on) VALUES (?,?)")
+            .bind(task_id)
+            .bind(depends_on)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    pub async fn deps(&self, task_id: i64) -> Result<Vec<Dep>> {
+        Ok(sqlx::query_as("SELECT t.id, t.title, t.status FROM task_deps d JOIN tasks t ON t.id = d.depends_on WHERE d.task_id = ? ORDER BY t.id")
+            .bind(task_id)
+            .fetch_all(&self.pool)
+            .await?)
+    }
+
+    pub async fn dependents(&self, task_id: i64) -> Result<Vec<Dep>> {
+        Ok(sqlx::query_as("SELECT t.id, t.title, t.status FROM task_deps d JOIN tasks t ON t.id = d.task_id WHERE d.depends_on = ? ORDER BY t.id")
+            .bind(task_id)
+            .fetch_all(&self.pool)
+            .await?)
+    }
+
+    // ------------------------------------------------------------ claim / lease
+
+    pub async fn claim(&self, id: i64, agent: &str) -> Result<Task> {
+        self.expire_leases().await?;
+        let lease = in_minutes(self.cfg.lease_minutes);
+        let n = sqlx::query(&format!(
+            "UPDATE tasks SET status = 'in_progress', assignee = ?1, lease_until = ?2,
+               started_at = COALESCE(started_at, ?3), updated_at = ?3
+             WHERE id = ?4 AND (status = 'todo' OR (status IN ('in_progress','blocked') AND assignee = ?1)) AND {DEPS_DONE}"
+        ))
+        .bind(agent)
+        .bind(&lease)
+        .bind(now())
+        .bind(id)
+        .execute(&self.pool)
+        .await?
+        .rows_affected();
+        let task = self.task(id).await?;
+        if n == 0 {
+            let open: Vec<String> = self
+                .deps(id)
+                .await?
+                .into_iter()
+                .filter(|d| d.status != "done" && d.status != "cancelled")
+                .map(|d| format!("#{} {} ({})", d.id, d.title, d.status))
+                .collect();
+            if !open.is_empty() {
+                bail!("task #{id} is waiting on unfinished dependencies: {}", open.join("; "));
+            }
+            bail!(
+                "task #{id} cannot be claimed: status is '{}'{}",
+                task.status,
+                task.assignee.as_ref().map(|a| format!(", held by {a} until {}", task.lease_until.clone().unwrap_or_default())).unwrap_or_default()
+            );
+        }
+        self.task_event(&task, "claim", agent, &format!("Claimed by {agent}"), json!({})).await?;
+        Ok(task)
+    }
+
+    /// Claims the most important ready task in a project.
+    pub async fn claim_next(&self, project: &Project, agent: &str, auto_only: bool) -> Result<Option<Task>> {
+        self.expire_leases().await?;
+        let ids: Vec<i64> = sqlx::query_scalar(&format!(
+            "SELECT id FROM tasks WHERE project_id = ? AND status = 'todo' AND (? = 0 OR auto = 1) AND {DEPS_DONE} ORDER BY rank, id"
+        ))
+        .bind(project.id)
+        .bind(auto_only)
+        .fetch_all(&self.pool)
+        .await?;
+        for id in ids {
+            if let Ok(t) = self.claim(id, agent).await {
+                return Ok(Some(t));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Extends the lease when `agent` holds the task. Silently does nothing otherwise.
+    pub async fn heartbeat(&self, id: i64, agent: &str) -> Result<()> {
+        sqlx::query("UPDATE tasks SET lease_until = ? WHERE id = ? AND assignee = ? AND status IN ('in_progress','blocked')")
+            .bind(in_minutes(self.cfg.lease_minutes))
+            .bind(id)
+            .bind(agent)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    pub async fn release(&self, id: i64, agent: &str, reason: &str) -> Result<Task> {
+        let task = self.task(id).await?;
+        if task.assignee.as_deref() != Some(agent) {
+            bail!("task #{id} is not held by {agent}");
+        }
+        sqlx::query(&format!("UPDATE tasks SET status = 'todo', assignee = NULL, lease_until = NULL, {STOP_CLOCK} WHERE id = ?"))
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        self.task_event(&task, "release", agent, &format!("Released: {reason}"), json!({})).await?;
+        self.task(id).await
+    }
+
+    /// Agent says the work is finished: goes to review (or straight to done).
+    pub async fn finish(&self, id: i64, agent: &str, summary: &str) -> Result<Task> {
+        let task = self.task(id).await?;
+        if !matches!(task.status.as_str(), "in_progress" | "blocked" | "todo") {
+            bail!("task #{id} is '{}' and cannot be finished", task.status);
+        }
+        let open: Vec<String> = self.criteria(id).await?.into_iter().filter(|c| !c.done).map(|c| format!("#{} {}", c.id, c.text)).collect();
+        if !open.is_empty() {
+            bail!(
+                "these acceptance criteria are not checked yet: {}. Check them with check_criterion, or ask the human with ask_question if one should be dropped.",
+                open.join("; ")
+            );
+        }
+        let target = if task.needs_review { "review" } else { "done" };
+        self.task_event(&task, "progress", agent, summary, json!({"final": true})).await?;
+        let task = self.set_status(id, target, agent, "").await?;
+        if target == "review" {
+            let p = self.project_by_id(task.project_id).await?;
+            notify::send(
+                &self.cfg,
+                &format!("Review: {} #{}", p.slug, task.id),
+                &format!("{}\n\n{}", task.title, summary),
+                &format!("{}/t/{}", self.cfg.base_url, task.id),
+            )
+            .await;
+        }
+        Ok(task)
+    }
+
+    /// Human review: approve → done, otherwise back to todo with feedback.
+    pub async fn review(&self, id: i64, approve: bool, comment: &str) -> Result<(Task, i64)> {
+        let task = self.task(id).await?;
+        let (kind_body, target) = if approve {
+            (format!("✅ Approved{}", if comment.trim().is_empty() { String::new() } else { format!("\n\n{}", comment.trim()) }), "done")
+        } else {
+            (format!("↩ Changes requested\n\n{}", comment.trim()), "todo")
+        };
+        let ev = self.task_event(&task, "review", HUMAN, &kind_body, json!({"approved": approve})).await?;
+        let task = self.set_status(id, target, HUMAN, "").await?;
+        Ok((task, ev))
+    }
+
+    // ------------------------------------------------------------- questions
+
+    pub async fn ask(&self, task_id: i64, agent: &str, question: &str, options: &[String]) -> Result<Question> {
+        let task = self.task(task_id).await?;
+        let qid = sqlx::query("INSERT INTO questions (task_id, question, options, asked_by) VALUES (?,?,?,?)")
+            .bind(task_id)
+            .bind(question)
+            .bind(serde_json::to_string(options)?)
+            .bind(agent)
+            .execute(&self.pool)
+            .await?
+            .last_insert_rowid();
+        sqlx::query("UPDATE tasks SET status = 'blocked' WHERE id = ? AND status IN ('todo','in_progress')")
+            .bind(task_id)
+            .execute(&self.pool)
+            .await?;
+        self.task_event(&task, "question", agent, question, json!({"question_id": qid, "options": options})).await?;
+        let p = self.project_by_id(task.project_id).await?;
+        let mut body = format!("{}\n\n{}", task.title, question);
+        if !options.is_empty() {
+            body.push_str(&format!("\n\nOptions: {}", options.join(" / ")));
+        }
+        notify::send(&self.cfg, &format!("Question: {} #{}", p.slug, task.id), &body, &format!("{}/t/{}", self.cfg.base_url, task.id)).await;
+        self.question(qid).await
+    }
+
+    pub async fn question(&self, id: i64) -> Result<Question> {
+        sqlx::query_as("SELECT * FROM questions WHERE id = ?")
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await?
+            .ok_or_else(|| anyhow!("question #{id} does not exist"))
+    }
+
+    pub async fn task_questions(&self, task_id: i64) -> Result<Vec<Question>> {
+        Ok(sqlx::query_as("SELECT * FROM questions WHERE task_id = ? ORDER BY id").bind(task_id).fetch_all(&self.pool).await?)
+    }
+
+    pub async fn open_questions(&self) -> Result<Vec<OpenQuestion>> {
+        Ok(sqlx::query_as(
+            "SELECT q.id, q.task_id, t.title AS task_title, p.slug AS project_slug, q.question, q.options, q.asked_by, q.created_at
+             FROM questions q JOIN tasks t ON t.id = q.task_id JOIN projects p ON p.id = t.project_id
+             WHERE q.answer IS NULL ORDER BY q.id",
+        )
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    pub async fn answer(&self, question_id: i64, answer: &str) -> Result<i64> {
+        let q = self.question(question_id).await?;
+        if answer.trim().is_empty() {
+            bail!("answer must not be empty");
+        }
+        sqlx::query("UPDATE questions SET answer = ?, answered_at = ? WHERE id = ?")
+            .bind(answer.trim())
+            .bind(now())
+            .bind(question_id)
+            .execute(&self.pool)
+            .await?;
+        let task = self.task(q.task_id).await?;
+        let ev = self
+            .task_event(&task, "answer", HUMAN, &format!("**Q:** {}\n\n**A:** {}", q.question, answer.trim()), json!({"question_id": question_id}))
+            .await?;
+        // Unblock when no other question is pending.
+        let pending: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM questions WHERE task_id = ? AND answer IS NULL")
+            .bind(task.id)
+            .fetch_one(&self.pool)
+            .await?;
+        if pending == 0 && task.status == "blocked" {
+            let to = if task.assignee.is_some() { "in_progress" } else { "todo" };
+            sqlx::query("UPDATE tasks SET status = ? WHERE id = ?").bind(to).bind(task.id).execute(&self.pool).await?;
+        }
+        Ok(ev)
+    }
+
+    // ----------------------------------------------------------- attachments
+
+    pub async fn save_attachment(
+        &self,
+        task_id: i64,
+        event_id: Option<i64>,
+        filename: &str,
+        bytes: &[u8],
+        caption: &str,
+        author: &str,
+    ) -> Result<Attachment> {
+        self.task(task_id).await?;
+        let filename = sanitize_filename(filename);
+        let mime = mime_guess::from_path(&filename).first_or_octet_stream().essence_str().to_string();
+        let ext = std::path::Path::new(&filename).extension().and_then(|e| e.to_str()).unwrap_or("bin").to_lowercase();
+        let rel = format!("{task_id}/{}.{ext}", uuid::Uuid::new_v4());
+        let abs = self.cfg.files_dir().join(&rel);
+        std::fs::create_dir_all(abs.parent().unwrap())?;
+        tokio::fs::write(&abs, bytes).await.with_context(|| format!("writing {}", abs.display()))?;
+        let id = sqlx::query("INSERT INTO attachments (task_id, event_id, filename, mime, size, path, caption, author) VALUES (?,?,?,?,?,?,?,?)")
+            .bind(task_id)
+            .bind(event_id)
+            .bind(&filename)
+            .bind(&mime)
+            .bind(bytes.len() as i64)
+            .bind(&rel)
+            .bind(caption)
+            .bind(author)
+            .execute(&self.pool)
+            .await?
+            .last_insert_rowid();
+        self.attachment(id).await
+    }
+
+    pub async fn attachment(&self, id: i64) -> Result<Attachment> {
+        sqlx::query_as("SELECT * FROM attachments WHERE id = ?")
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await?
+            .ok_or_else(|| anyhow!("attachment #{id} does not exist"))
+    }
+
+    pub async fn attachments(&self, task_id: i64) -> Result<Vec<Attachment>> {
+        Ok(sqlx::query_as("SELECT * FROM attachments WHERE task_id = ? ORDER BY id").bind(task_id).fetch_all(&self.pool).await?)
+    }
+
+    pub async fn read_attachment(&self, a: &Attachment) -> Result<Vec<u8>> {
+        Ok(tokio::fs::read(self.cfg.files_dir().join(&a.path)).await?)
+    }
+
+    // ---------------------------------------------------------------- memory
+
+    pub async fn memories(&self, project_id: Option<i64>, include_global: bool, include_inactive: bool) -> Result<Vec<Memory>> {
+        Ok(sqlx::query_as(
+            "SELECT * FROM memories
+             WHERE ((?1 IS NULL AND project_id IS NULL) OR project_id = ?1 OR (?2 AND project_id IS NULL))
+               AND (?3 OR status = 'active')
+             ORDER BY CASE kind WHEN 'decision' THEN 0 WHEN 'convention' THEN 1 WHEN 'gotcha' THEN 2 WHEN 'glossary' THEN 3 ELSE 4 END, id",
+        )
+        .bind(project_id)
+        .bind(include_global)
+        .bind(include_inactive)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    pub async fn search_memory(&self, project_id: Option<i64>, query: &str, kind: Option<&str>) -> Result<Vec<Memory>> {
+        let all = self.memories(project_id, true, true).await?;
+        let words: Vec<String> = query.to_lowercase().split_whitespace().map(String::from).collect();
+        Ok(all
+            .into_iter()
+            .filter(|m| kind.map_or(true, |k| m.kind == k))
+            .filter(|m| {
+                let hay = format!("{} {} {}", m.title, m.body, m.tags).to_lowercase();
+                words.iter().all(|w| hay.contains(w))
+            })
+            .collect())
+    }
+
+    pub async fn memory(&self, id: i64) -> Result<Memory> {
+        sqlx::query_as("SELECT * FROM memories WHERE id = ?")
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await?
+            .ok_or_else(|| anyhow!("memory #{id} does not exist"))
+    }
+
+    pub async fn add_memory(
+        &self,
+        project_id: Option<i64>,
+        kind: &str,
+        title: &str,
+        body: &str,
+        tags: &str,
+        author: &str,
+        supersedes: Option<i64>,
+    ) -> Result<Memory> {
+        if !MEMORY_KINDS.contains(&kind) {
+            bail!("unknown memory kind '{kind}', expected one of {}", MEMORY_KINDS.join(", "));
+        }
+        if title.trim().is_empty() {
+            bail!("memory title must not be empty");
+        }
+        let id = sqlx::query("INSERT INTO memories (project_id, kind, title, body, tags, author) VALUES (?,?,?,?,?,?)")
+            .bind(project_id)
+            .bind(kind)
+            .bind(title.trim())
+            .bind(body)
+            .bind(tags)
+            .bind(author)
+            .execute(&self.pool)
+            .await?
+            .last_insert_rowid();
+        if let Some(old) = supersedes {
+            self.memory(old).await?;
+            sqlx::query("UPDATE memories SET status = 'superseded', superseded_by = ?, updated_at = ? WHERE id = ?")
+                .bind(id)
+                .bind(now())
+                .bind(old)
+                .execute(&self.pool)
+                .await?;
+        }
+        let scope = if project_id.is_some() { "" } else { " (global)" };
+        let note = supersedes.map(|o| format!(", supersedes #{o}")).unwrap_or_default();
+        self.event(project_id, None, "memory", author, &format!("New {kind}{scope}: {}{note}", title.trim()), json!({"memory_id": id}))
+            .await?;
+        self.memory(id).await
+    }
+
+    pub async fn update_memory(&self, id: i64, title: &str, body: &str, tags: &str, status: &str, author: &str) -> Result<Memory> {
+        let m = self.memory(id).await?;
+        if !matches!(status, "active" | "superseded" | "archived") {
+            bail!("memory status must be active, superseded or archived");
+        }
+        sqlx::query("UPDATE memories SET title = ?, body = ?, tags = ?, status = ?, updated_at = ? WHERE id = ?")
+            .bind(title)
+            .bind(body)
+            .bind(tags)
+            .bind(status)
+            .bind(now())
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        self.event(m.project_id, None, "memory", author, &format!("Updated {}: {}", m.kind, title), json!({"memory_id": id})).await?;
+        self.memory(id).await
+    }
+
+    // -------------------------------------------------------------- handoffs
+
+    pub async fn add_handoff(&self, project: &Project, task_id: Option<i64>, author: &str, summary: &str, next_steps: &str) -> Result<Handoff> {
+        let id = sqlx::query("INSERT INTO handoffs (project_id, task_id, author, summary, next_steps) VALUES (?,?,?,?,?)")
+            .bind(project.id)
+            .bind(task_id)
+            .bind(author)
+            .bind(summary)
+            .bind(next_steps)
+            .execute(&self.pool)
+            .await?
+            .last_insert_rowid();
+        let body = if next_steps.trim().is_empty() { summary.to_string() } else { format!("{summary}\n\n**Next:** {next_steps}") };
+        self.event(Some(project.id), task_id, "handoff", author, &body, json!({"handoff_id": id})).await?;
+        Ok(sqlx::query_as("SELECT * FROM handoffs WHERE id = ?").bind(id).fetch_one(&self.pool).await?)
+    }
+
+    pub async fn handoffs(&self, project_id: i64, limit: i64) -> Result<Vec<Handoff>> {
+        Ok(sqlx::query_as("SELECT * FROM handoffs WHERE project_id = ? ORDER BY id DESC LIMIT ?")
+            .bind(project_id)
+            .bind(limit)
+            .fetch_all(&self.pool)
+            .await?)
+    }
+
+    // --------------------------------------------------------- git and usage
+
+    pub async fn link_commit(&self, task_id: i64, author: &str, sha: &str, message: &str, branch: Option<&str>, url: Option<&str>) -> Result<()> {
+        let task = self.task(task_id).await?;
+        if let Some(b) = branch.filter(|b| !b.is_empty()) {
+            sqlx::query("UPDATE tasks SET branch = ? WHERE id = ?").bind(b).bind(task_id).execute(&self.pool).await?;
+        }
+        let short: String = sha.chars().take(10).collect();
+        self.task_event(&task, "commit", author, &format!("`{short}` {message}"), json!({"sha": sha, "branch": branch, "url": url})).await?;
+        Ok(())
+    }
+
+    pub async fn add_usage(&self, task_id: i64, author: &str, input: i64, output: i64, cost: f64) -> Result<()> {
+        let task = self.task(task_id).await?;
+        sqlx::query("UPDATE tasks SET input_tokens = input_tokens + ?, output_tokens = output_tokens + ?, cost_usd = cost_usd + ? WHERE id = ?")
+            .bind(input)
+            .bind(output)
+            .bind(cost)
+            .bind(task_id)
+            .execute(&self.pool)
+            .await?;
+        self.task_event(&task, "usage", author, &format!("Usage: {input} in / {output} out tokens, ${cost:.4}"), json!({})).await?;
+        Ok(())
+    }
+
+    // ------------------------------------------------------------ agent view
+
+    /// Everything an agent needs at the start of a session, as JSON.
+    pub async fn context(&self, project: &Project, agent: &str) -> Result<Value> {
+        let tasks = self.tasks(Some(project.id), &[]).await?;
+        let mine: Vec<&TaskListItem> = tasks.iter().filter(|t| t.assignee.as_deref() == Some(agent)).collect();
+        let ready: Vec<&TaskListItem> = tasks.iter().filter(|t| t.status == "todo" && t.open_deps == 0).take(15).collect();
+        let blocked: Vec<&TaskListItem> = tasks.iter().filter(|t| t.status == "blocked").collect();
+        let in_review: Vec<&TaskListItem> = tasks.iter().filter(|t| t.status == "review").collect();
+        let others: Vec<&TaskListItem> =
+            tasks.iter().filter(|t| t.status == "in_progress" && t.assignee.as_deref() != Some(agent)).collect();
+        let memory = self.memories(Some(project.id), true, false).await?;
+        let handoffs = self.handoffs(project.id, 3).await?;
+        // Recently answered questions and review feedback the agent may not have seen.
+        let feedback: Vec<FeedEvent> = self
+            .feed(Some(project.id), 40)
+            .await?
+            .into_iter()
+            .filter(|e| e.kind == "answer" || e.kind == "review")
+            .take(8)
+            .collect();
+        let brief = |t: &&TaskListItem| {
+            json!({"id": t.id, "title": t.title, "status": t.status, "priority": t.priority, "assignee": t.assignee,
+                   "criteria": format!("{}/{}", t.criteria_done, t.criteria_total), "attachments": t.attachments,
+                   "open_questions": t.open_questions})
+        };
+        Ok(json!({
+            "agent": agent,
+            "project": {"slug": project.slug, "name": project.name, "description": project.description, "repo_url": project.repo_url},
+            "web": format!("{}/p/{}", self.cfg.base_url, project.slug),
+            "memory": memory.iter().map(|m| json!({"id": m.id, "kind": m.kind, "scope": if m.project_id.is_some() {"project"} else {"global"},
+                "title": m.title, "body": m.body, "tags": m.tags})).collect::<Vec<_>>(),
+            "last_handoffs": handoffs,
+            "my_tasks": mine.iter().map(brief).collect::<Vec<_>>(),
+            "ready_tasks": ready.iter().map(brief).collect::<Vec<_>>(),
+            "blocked_tasks": blocked.iter().map(brief).collect::<Vec<_>>(),
+            "in_review": in_review.iter().map(brief).collect::<Vec<_>>(),
+            "held_by_other_agents": others.iter().map(brief).collect::<Vec<_>>(),
+            "recent_human_feedback": feedback,
+        }))
+    }
+
+    pub async fn task_detail(&self, id: i64) -> Result<Value> {
+        let task = self.task(id).await?;
+        let project = self.project_by_id(task.project_id).await?;
+        Ok(json!({
+            "task": task,
+            "project": project.slug,
+            "web": format!("{}/t/{}", self.cfg.base_url, id),
+            "criteria": self.criteria(id).await?,
+            "depends_on": self.deps(id).await?,
+            "blocks": self.dependents(id).await?,
+            "questions": self.task_questions(id).await?,
+            "attachments": self.attachments(id).await?.into_iter().map(|a| json!({
+                "id": a.id, "filename": a.filename, "mime": a.mime, "size": a.size, "caption": a.caption,
+                "author": a.author, "created_at": a.created_at, "event_id": a.event_id})).collect::<Vec<_>>(),
+            "timeline": self.task_events(id).await?.into_iter().map(|e| json!({
+                "id": e.id, "kind": e.kind, "author": e.author, "body": e.body, "at": e.created_at})).collect::<Vec<_>>(),
+        }))
+    }
+
+    // ------------------------------------------------------------------ auth
+
+    pub async fn setting(&self, key: &str) -> Result<Option<String>> {
+        Ok(sqlx::query_scalar("SELECT value FROM settings WHERE key = ?").bind(key).fetch_optional(&self.pool).await?)
+    }
+
+    pub async fn set_setting(&self, key: &str, value: &str) -> Result<()> {
+        sqlx::query("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+            .bind(key)
+            .bind(value)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    pub async fn set_password(&self, password: &str) -> Result<()> {
+        use argon2::password_hash::{rand_core::OsRng, PasswordHasher, SaltString};
+        if password.len() < 8 {
+            bail!("password must have at least 8 characters");
+        }
+        let salt = SaltString::generate(&mut OsRng);
+        let hash = argon2::Argon2::default().hash_password(password.as_bytes(), &salt).map_err(|e| anyhow!("{e}"))?.to_string();
+        self.set_setting("password_hash", &hash).await?;
+        // Log out all existing sessions.
+        sqlx::query("DELETE FROM web_sessions").execute(&self.pool).await?;
+        Ok(())
+    }
+
+    pub async fn check_password(&self, password: &str) -> Result<bool> {
+        use argon2::password_hash::{PasswordHash, PasswordVerifier};
+        let Some(stored) = self.setting("password_hash").await? else { return Ok(false) };
+        let parsed = PasswordHash::new(&stored).map_err(|e| anyhow!("{e}"))?;
+        Ok(argon2::Argon2::default().verify_password(password.as_bytes(), &parsed).is_ok())
+    }
+
+    pub async fn create_session(&self) -> Result<String> {
+        let token = random_token();
+        sqlx::query("INSERT INTO web_sessions (token_hash, expires_at) VALUES (?, ?)")
+            .bind(sha256_hex(&token))
+            .bind(in_minutes(60 * 24 * 30))
+            .execute(&self.pool)
+            .await?;
+        sqlx::query("DELETE FROM web_sessions WHERE expires_at < ?").bind(now()).execute(&self.pool).await?;
+        Ok(token)
+    }
+
+    pub async fn session_valid(&self, token: &str) -> Result<bool> {
+        let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM web_sessions WHERE token_hash = ? AND expires_at > ?")
+            .bind(sha256_hex(token))
+            .bind(now())
+            .fetch_one(&self.pool)
+            .await?;
+        Ok(n > 0)
+    }
+
+    pub async fn delete_session(&self, token: &str) -> Result<()> {
+        sqlx::query("DELETE FROM web_sessions WHERE token_hash = ?").bind(sha256_hex(token)).execute(&self.pool).await?;
+        Ok(())
+    }
+
+    pub async fn create_api_token(&self, name: &str) -> Result<String> {
+        let token = format!("hrn_{}", random_token());
+        sqlx::query("INSERT INTO api_tokens (name, token_hash) VALUES (?, ?)").bind(name).bind(sha256_hex(&token)).execute(&self.pool).await?;
+        Ok(token)
+    }
+
+    pub async fn api_token_name(&self, token: &str) -> Result<Option<String>> {
+        Ok(sqlx::query_scalar("SELECT name FROM api_tokens WHERE token_hash = ?").bind(sha256_hex(token)).fetch_optional(&self.pool).await?)
+    }
+
+    pub async fn api_tokens(&self) -> Result<Vec<(i64, String, String)>> {
+        Ok(sqlx::query_as("SELECT id, name, created_at FROM api_tokens ORDER BY id").fetch_all(&self.pool).await?)
+    }
+
+    pub async fn revoke_api_token(&self, id: i64) -> Result<()> {
+        sqlx::query("DELETE FROM api_tokens WHERE id = ?").bind(id).execute(&self.pool).await?;
+        Ok(())
+    }
+}
+
+pub fn sanitize_filename(name: &str) -> String {
+    let base = name.rsplit(['/', '\\']).next().unwrap_or("file");
+    let clean: String = base.chars().map(|c| if c.is_alphanumeric() || "._- ".contains(c) { c } else { '_' }).collect();
+    let clean = clean.trim_matches(['.', ' ']).to_string();
+    if clean.is_empty() { "file".into() } else { clean.chars().take(120).collect() }
+}

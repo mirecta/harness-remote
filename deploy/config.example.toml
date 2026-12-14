@@ -1,0 +1,14 @@
+# /etc/harness/config.toml
+data_dir = "/var/lib/harness"
+bind = "127.0.0.1:8890"
+base_url = "https://harness.talasek.sk"
+# Ako sa agenti dostanú k binárke (zobrazuje sa im v MCP inštrukciách)
+ssh_command = "ssh server harness"
+lease_minutes = 30
+agent_image_max_px = 1568
+
+[notify]
+# ntfy_url = "https://ntfy.sh/nahodny-tajny-nazov-topicu"
+# ntfy_token = ""
+# telegram_bot_token = ""
+# telegram_chat_id = ""

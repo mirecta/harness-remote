@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="{{ lang() }}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}Harness{% endblock %}</title>
+<link rel="stylesheet" href="/static/app.css">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🛰</text></svg>">
+</head>
+<body>
+<header class="top">
+  <a class="logo" href="/">🛰 harness</a>
+  <nav>
+    <a href="/">{{ t("nav.overview") }}</a>
+    <a href="/memory">{{ t("nav.global_memory") }}</a>
+    <a href="/activity">{{ t("nav.activity") }}</a>
+    <a href="/settings">{{ t("nav.settings") }}</a>
+    <span class="langs">{% for code, label in langs %}<a href="/lang/{{ code }}" class="{% if code == lang() %}on{% endif %}">{{ label }}</a>{% endfor %}</span>
+    <form method="post" action="/logout" class="inline"><button class="link">{{ t("nav.logout") }}</button></form>
+  </nav>
+</header>
+<main class="{% block main_class %}{% endblock %}">
+{% block content %}{% endblock %}
+</main>
+<script src="/static/app.js"></script>
+</body>
+</html>

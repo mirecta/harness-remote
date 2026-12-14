@@ -1,0 +1,145 @@
+{% extends "base.html" %}
+{% import "macros.html" as m %}
+{% block title %}#{{ task.id }} {{ task.title }} · Harness{% endblock %}
+{% block content %}
+<div class="crumbs small"><a href="/p/{{ project.slug }}">← {{ project.name }}</a></div>
+<div class="row between head">
+  <h1><span class="muted">#{{ task.id }}</span> {{ task.title }}</h1>
+  {{ m.status(task.status) }}
+</div>
+
+<div class="task-layout">
+<div class="task-main">
+
+  {% if task.status == "review" %}
+  <section class="review-box">
+    <h3>{{ t("task.review") }}</h3>
+    <p class="small muted">{{ t("task.review_hint") }}</p>
+    <form method="post" action="/t/{{ task.id }}/review" enctype="multipart/form-data" class="stack">
+      <textarea name="comment" rows="3" placeholder="{{ t("task.review_comment_ph") }}"></textarea>
+      {{ m.filedrop() }}
+      <div class="row">
+        <button name="decision" value="approve" class="primary">{{ t("task.approve") }}</button>
+        <button name="decision" value="changes" class="danger">{{ t("task.request_changes") }}</button>
+      </div>
+    </form>
+  </section>
+  {% endif %}
+
+  {% for q in open_questions %}
+  <section class="qbox">
+    <div class="small">{{ t("task.question_from") }} {{ m.author(q.asked_by) }} · {{ q.created_at|ago }}</div>
+    <div class="md">{{ q.question|markdown }}</div>
+    {{ m.answer_form(q) }}
+  </section>
+  {% endfor %}
+
+  <section class="md desc-box">
+    {% if task.description %}{{ task.description|markdown }}{% else %}<p class="muted">{{ t("task.no_description") }}</p>{% endif %}
+  </section>
+
+  <section>
+    <h3>{{ t("task.criteria") }} {% if criteria %}<span class="muted small">{{ done_criteria }}/{{ criteria|length }}</span>{% endif %}</h3>
+    <ul class="criteria">
+      {% for c in criteria %}
+      <li class="{% if c.done %}done{% endif %}">
+        <form method="post" action="/t/{{ task.id }}/criteria/{{ c.id }}/toggle" class="inline"><button class="chk">{% if c.done %}☑{% else %}☐{% endif %}</button></form>
+        <span>{{ c.text }}</span> <span class="muted small">#{{ c.id }}</span>
+        <form method="post" action="/t/{{ task.id }}/criteria/{{ c.id }}/delete" class="inline del" onsubmit="return confirm('{{ t("task.delete_criterion") }}')"><button class="link">✕</button></form>
+      </li>
+      {% endfor %}
+    </ul>
+    <form method="post" action="/t/{{ task.id }}/criteria" class="row">
+      <input name="text" placeholder="{{ t("task.add_criterion_ph") }}" class="grow">
+      <button>{{ t("common.add") }}</button>
+    </form>
+  </section>
+
+  <section>
+    <h3>{{ t("task.timeline") }}</h3>
+    <ol class="timeline">
+    {% for item in timeline %}{% set e = item.event %}
+      <li id="e{{ e.id }}" class="ev ev-{{ e.kind }}">
+        <div class="ev-head small">
+          {{ m.author(e.author) }} <span class="kind">{{ e.kind|ev_label }}</span>
+          <a class="muted" href="#e{{ e.id }}">{{ e.created_at|ago }}</a>
+        </div>
+        {% if e.body %}<div class="md">{{ e.body|markdown }}</div>{% endif %}
+        {% if item.files %}<div class="gallery">{% for a in item.files %}{{ m.thumb(a) }}{% endfor %}</div>{% endif %}
+      </li>
+    {% endfor %}
+    </ol>
+    {% if loose %}<div class="gallery">{% for a in loose %}{{ m.thumb(a) }}{% endfor %}</div>{% endif %}
+  </section>
+
+  <section>
+    <form method="post" action="/t/{{ task.id }}/comment" enctype="multipart/form-data" class="stack">
+      <textarea name="body" rows="3" placeholder="{{ t("task.comment_ph") }}"></textarea>
+      {{ m.filedrop() }}
+      <button class="primary">{{ t("task.add_comment") }}</button>
+    </form>
+  </section>
+</div>
+
+<aside class="task-side">
+  <section>
+    <form method="post" action="/t/{{ task.id }}/status" class="stack">
+      <label>{{ t("task.status") }}
+      <select name="status" onchange="this.form.submit()">
+        {% for s in statuses %}<option value="{{ s }}" {% if s == task.status %}selected{% endif %}>{{ s|status_label }}</option>{% endfor %}
+      </select></label>
+    </form>
+  </section>
+  <section>
+    <div class="small muted">{{ t("task.order") }}</div>
+    <form method="post" action="/t/{{ task.id }}/shift" class="row shift">
+      <button name="direction" value="top">{{ t("task.to_top") }}</button>
+      <button name="direction" value="up">{{ t("task.up") }}</button>
+      <button name="direction" value="down">{{ t("task.down") }}</button>
+      <button name="direction" value="bottom">{{ t("task.to_bottom") }}</button>
+    </form>
+  </section>
+  <dl class="meta">
+    <dt>{{ t("common.priority") }}</dt><dd>{{ task.priority|prio }}</dd>
+    <dt>{{ t("task.agent") }}</dt><dd>{% if task.assignee %}{{ m.author(task.assignee) }}<br><span class="muted small">{{ t("task.lease") }} {{ task.lease_until|ago }}</span>{% else %}<span class="muted">—</span>{% endif %}</dd>
+    <dt>{{ t("task.review_flag") }}</dt><dd>{% if task.needs_review %}{{ t("common.yes") }}{% else %}{{ t("common.no") }}{% endif %}{% if task.auto %} · ⚡ auto{% endif %}</dd>
+    {% if task.branch %}<dt>{{ t("task.branch") }}</dt><dd><code>{{ task.branch }}</code></dd>{% endif %}
+    {% if task.pr_url %}<dt>{{ t("task.pr") }}</dt><dd><a href="{{ task.pr_url }}" target="_blank">{{ task.pr_url|truncate(40) }}</a></dd>{% endif %}
+    <dt>{{ t("task.work_time") }}</dt><dd>{{ task.work_seconds|duration }}{% if task.started_at %} <span class="muted small">+ {{ t("common.running") }}</span>{% endif %}</dd>
+    {% if task.input_tokens or task.cost_usd %}<dt>{{ t("task.tokens") }}</dt><dd>{{ task.input_tokens }} / {{ task.output_tokens }}{% if task.cost_usd %} · ${{ "%.2f"|format(task.cost_usd) }}{% endif %}</dd>{% endif %}
+    <dt>{{ t("task.created") }}</dt><dd>{{ task.created_at|ago }}</dd>
+    {% if task.completed_at %}<dt>{{ t("task.completed") }}</dt><dd>{{ task.completed_at|ago }}</dd>{% endif %}
+  </dl>
+
+  {% if deps %}
+  <h4>{{ t("task.depends_on") }}</h4>
+  <ul class="deps">{% for d in deps %}<li><a href="/t/{{ d.id }}">#{{ d.id }} {{ d.title }}</a> {{ m.status(d.status) }}</li>{% endfor %}</ul>
+  {% endif %}
+  {% if blocks %}
+  <h4>{{ t("task.blocks") }}</h4>
+  <ul class="deps">{% for d in blocks %}<li><a href="/t/{{ d.id }}">#{{ d.id }} {{ d.title }}</a> {{ m.status(d.status) }}</li>{% endfor %}</ul>
+  {% endif %}
+
+  {% if attachments %}
+  <h4>{{ t("task.attachments") }} ({{ attachments|length }})</h4>
+  <div class="gallery small-g">{% for a in attachments %}{{ m.thumb(a) }}{% endfor %}</div>
+  {% endif %}
+
+  <details class="edit">
+    <summary class="btn">{{ t("task.edit") }}</summary>
+    <form method="post" action="/t/{{ task.id }}/edit" enctype="multipart/form-data" class="stack">
+      <label>{{ t("task.title") }} <input name="title" value="{{ task.title }}" required></label>
+      <label>{{ t("common.description") }} <textarea name="description" rows="10">{{ task.description }}</textarea></label>
+      <label>{{ t("common.priority") }} <select name="priority">{% for p in [0,1,2,3] %}<option value="{{ p }}" {% if p == task.priority %}selected{% endif %}>{{ p|prio }}</option>{% endfor %}</select></label>
+      <label>{{ t("task.depends_on") }} <input name="depends_on" value="{% for d in deps %}#{{ d.id }} {% endfor %}"></label>
+      <label>{{ t("task.branch") }} <input name="branch" value="{{ task.branch }}" placeholder="{{ branch_hint }}…"></label>
+      <label>{{ t("task.pr_url") }} <input name="pr_url" value="{{ task.pr_url }}"></label>
+      <label class="check"><input type="checkbox" name="needs_review" {% if task.needs_review %}checked{% endif %}> {{ t("task.needs_review") }}</label>
+      <label class="check"><input type="checkbox" name="auto" {% if task.auto %}checked{% endif %}> {{ t("task.auto") }}</label>
+      {{ m.filedrop() }}
+      <button class="primary">{{ t("common.save") }}</button>
+    </form>
+  </details>
+</aside>
+</div>
+{% endblock %}

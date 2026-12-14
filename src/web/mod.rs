@@ -1,0 +1,730 @@
+//! Web UI (server-rendered) and a small upload API.
+
+mod render;
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use axum::body::Body;
+use axum::extract::{DefaultBodyLimit, FromRequest, Multipart, Path, Query, Request, State};
+use axum::http::{header, HeaderMap, StatusCode};
+use axum::middleware::{self, Next};
+use axum::response::{Html, IntoResponse, Redirect, Response};
+use axum::routing::{get, post};
+use axum::{Form, Json, Router};
+use minijinja::context;
+use serde::Deserialize;
+use serde_json::json;
+
+use crate::i18n::{self, t};
+use crate::model::*;
+use crate::store::{NewTask, Store, TaskPatch, HUMAN};
+
+#[derive(Clone)]
+pub struct App {
+    store: Store,
+    tpl: Arc<minijinja::Environment<'static>>,
+}
+
+const COOKIE: &str = "harness_session";
+
+pub async fn serve(store: Store) -> anyhow::Result<()> {
+    let app = App { tpl: Arc::new(render::environment(&store.cfg)), store: store.clone() };
+
+    // Expire leases in the background even when nobody looks.
+    let bg = store.clone();
+    tokio::spawn(async move {
+        loop {
+            if let Err(e) = bg.expire_leases().await {
+                tracing::warn!("expire_leases: {e:#}");
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+        }
+    });
+
+    let protected = Router::new()
+        .route("/", get(dashboard))
+        .route("/projects", post(create_project))
+        .route("/p/{slug}", get(board))
+        .route("/p/{slug}/tasks", post(create_task))
+        .route("/p/{slug}/edit", post(edit_project))
+        .route("/p/{slug}/memory", get(project_memory).post(add_project_memory))
+        .route("/memory", get(global_memory).post(add_global_memory))
+        .route("/m/{id}", get(memory_edit).post(memory_save))
+        .route("/activity", get(activity))
+        .route("/t/{id}", get(task_page))
+        .route("/t/{id}/comment", post(task_comment))
+        .route("/t/{id}/status", post(task_status))
+        .route("/t/{id}/review", post(task_review))
+        .route("/t/{id}/answer", post(task_answer))
+        .route("/t/{id}/edit", post(task_edit))
+        .route("/t/{id}/criteria", post(criterion_add))
+        .route("/t/{id}/criteria/{cid}/toggle", post(criterion_toggle))
+        .route("/t/{id}/criteria/{cid}/delete", post(criterion_delete))
+        .route("/files/{id}", get(file))
+        .route("/settings", get(settings))
+        .route("/settings/password", post(change_password))
+        .route("/settings/tokens", post(create_token))
+        .route("/settings/tokens/{id}/revoke", post(revoke_token))
+        .route("/api/changes", get(changes))
+        .route("/api/tasks/{id}/move", post(api_move))
+        .route("/t/{id}/shift", post(task_shift))
+        .route("/p/{slug}/sort", post(sort_by_priority))
+        .route("/api/tasks/{id}/attachments", post(api_upload))
+        .route_layer(middleware::from_fn_with_state(app.clone(), require_auth));
+
+    let router = Router::new()
+        .merge(protected)
+        .route("/login", get(login_page).post(login))
+        .route("/logout", post(logout))
+        .route("/lang/{code}", get(set_lang))
+        .route("/static/app.css", get(|| async { ([(header::CONTENT_TYPE, "text/css")], include_str!("../../static/app.css")) }))
+        .route("/static/app.js", get(|| async { ([(header::CONTENT_TYPE, "text/javascript")], include_str!("../../static/app.js")) }))
+        .layer(middleware::from_fn(with_lang))
+        .layer(DefaultBodyLimit::max(64 * 1024 * 1024))
+        .with_state(app);
+
+    let listener = tokio::net::TcpListener::bind(&store.cfg.bind).await?;
+    tracing::info!("web UI listening on http://{}", store.cfg.bind);
+    axum::serve(listener, router).await?;
+    Ok(())
+}
+
+// ------------------------------------------------------------------- errors
+
+pub struct AppError(anyhow::Error);
+
+impl<E: Into<anyhow::Error>> From<E> for AppError {
+    fn from(e: E) -> Self {
+        AppError(e.into())
+    }
+}
+
+impl IntoResponse for AppError {
+    fn into_response(self) -> Response {
+        let msg = format!("{:#}", self.0);
+        let html = format!(
+            "<!doctype html><meta charset=utf-8><link rel=stylesheet href=/static/app.css><main class=narrow><h1>{}</h1><p class=error>{}</p><p><a href=\"javascript:history.back()\">← {}</a></p></main>",
+            t("common.error"),
+            minijinja::HtmlEscape(&msg),
+            t("common.back")
+        );
+        (StatusCode::BAD_REQUEST, Html(html)).into_response()
+    }
+}
+
+type R<T = Response> = Result<T, AppError>;
+
+impl App {
+    fn page(&self, name: &str, ctx: minijinja::Value) -> R {
+        let t = self.tpl.get_template(name)?;
+        Ok(Html(t.render(ctx)?).into_response())
+    }
+}
+
+fn back(to: impl AsRef<str>) -> R {
+    Ok(Redirect::to(to.as_ref()).into_response())
+}
+
+// ----------------------------------------------------------------- language
+
+const LANG_COOKIE: &str = "harness_lang";
+
+fn cookie(headers: &HeaderMap, name: &str) -> Option<String> {
+    headers.get_all(header::COOKIE).iter().filter_map(|v| v.to_str().ok()).flat_map(|v| v.split(';')).find_map(|kv| {
+        let (k, v) = kv.trim().split_once('=')?;
+        (k == name).then(|| v.to_string())
+    })
+}
+
+/// Picks the UI language (cookie → Accept-Language → default) for the whole request.
+async fn with_lang(req: Request, next: Next) -> Response {
+    let h = req.headers();
+    let lang = cookie(h, LANG_COOKIE)
+        .and_then(|c| i18n::normalize(&c))
+        .or_else(|| h.get(header::ACCEPT_LANGUAGE).and_then(|v| v.to_str().ok()).and_then(i18n::from_accept_language))
+        .unwrap_or(i18n::DEFAULT);
+    i18n::LANG.scope(lang, next.run(req)).await
+}
+
+async fn set_lang(Path(code): Path<String>, headers: HeaderMap) -> Response {
+    let lang = i18n::normalize(&code).unwrap_or(i18n::DEFAULT);
+    // Go back to the page we came from (same origin only).
+    let back = headers
+        .get(header::REFERER)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|r| r.splitn(4, '/').nth(3).map(|p| format!("/{p}")))
+        .unwrap_or_else(|| "/".into());
+    ([(header::SET_COOKIE, format!("{LANG_COOKIE}={lang}; Path=/; Max-Age=31536000; SameSite=Lax"))], Redirect::to(&back)).into_response()
+}
+
+// --------------------------------------------------------------------- auth
+
+fn cookie_token(headers: &HeaderMap) -> Option<String> {
+    cookie(headers, COOKIE)
+}
+
+fn bearer(headers: &HeaderMap) -> Option<String> {
+    headers.get(header::AUTHORIZATION)?.to_str().ok()?.strip_prefix("Bearer ").map(|s| s.trim().to_string())
+}
+
+async fn require_auth(State(app): State<App>, req: Request, next: Next) -> Response {
+    let headers = req.headers();
+    if let Some(tok) = cookie_token(headers) {
+        if app.store.session_valid(&tok).await.unwrap_or(false) {
+            return next.run(req).await;
+        }
+    }
+    if req.uri().path().starts_with("/api/") || req.uri().path().starts_with("/files/") {
+        if let Some(tok) = bearer(headers) {
+            if let Ok(Some(_)) = app.store.api_token_name(&tok).await {
+                return next.run(req).await;
+            }
+        }
+        if req.uri().path().starts_with("/api/") {
+            return (StatusCode::UNAUTHORIZED, "unauthorized").into_response();
+        }
+    }
+    let next_url = req.uri().path_and_query().map(|p| p.as_str().to_string()).unwrap_or_else(|| "/".into());
+    Redirect::to(&format!("/login?next={}", urlencode(&next_url))).into_response()
+}
+
+fn urlencode(s: &str) -> String {
+    s.bytes()
+        .map(|b| if b.is_ascii_alphanumeric() || b"-_./".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") })
+        .collect()
+}
+
+#[derive(Deserialize)]
+struct LoginQuery {
+    next: Option<String>,
+}
+
+async fn login_page(State(app): State<App>, Query(q): Query<LoginQuery>) -> R {
+    let has_password = app.store.setting("password_hash").await?.is_some();
+    app.page("login.html", context! { next => q.next.unwrap_or_else(|| "/".into()), has_password, error => "" })
+}
+
+#[derive(Deserialize)]
+struct LoginForm {
+    password: String,
+    next: Option<String>,
+}
+
+async fn login(State(app): State<App>, Form(f): Form<LoginForm>) -> R {
+    // Constant-ish delay against brute force.
+    tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+    if !app.store.check_password(&f.password).await? {
+        let has_password = app.store.setting("password_hash").await?.is_some();
+        return app.page("login.html", context! { next => f.next, has_password, error => t("login.wrong") });
+    }
+    let token = app.store.create_session().await?;
+    let next = f.next.filter(|n| n.starts_with('/') && !n.starts_with("//")).unwrap_or_else(|| "/".into());
+    let secure = if app.store.cfg.base_url.starts_with("https://") { "; Secure" } else { "" };
+    Ok((
+        [(header::SET_COOKIE, format!("{COOKIE}={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000{secure}"))],
+        Redirect::to(&next),
+    )
+        .into_response())
+}
+
+async fn logout(State(app): State<App>, headers: HeaderMap) -> R {
+    if let Some(t) = cookie_token(&headers) {
+        app.store.delete_session(&t).await?;
+    }
+    Ok(([(header::SET_COOKIE, format!("{COOKIE}=; Path=/; Max-Age=0"))], Redirect::to("/login")).into_response())
+}
+
+// ---------------------------------------------------------------- multipart
+
+/// A parsed multipart form: text fields and uploaded files.
+struct Upload {
+    fields: HashMap<String, Vec<String>>,
+    files: Vec<(String, Vec<u8>)>,
+}
+
+impl Upload {
+    fn get(&self, k: &str) -> String {
+        self.fields.get(k).and_then(|v| v.first()).cloned().unwrap_or_default()
+    }
+    fn checked(&self, k: &str) -> bool {
+        self.fields.contains_key(k)
+    }
+}
+
+impl<S: Send + Sync> FromRequest<S> for Upload {
+    type Rejection = AppError;
+
+    async fn from_request(req: Request, state: &S) -> Result<Self, Self::Rejection> {
+        let mut mp = Multipart::from_request(req, state).await.map_err(|e| anyhow::anyhow!("{e}"))?;
+        let mut fields: HashMap<String, Vec<String>> = HashMap::new();
+        let mut files = Vec::new();
+        while let Some(field) = mp.next_field().await.map_err(|e| anyhow::anyhow!("{e}"))? {
+            let name = field.name().unwrap_or("").to_string();
+            match field.file_name().map(String::from) {
+                Some(fname) => {
+                    let data = field.bytes().await.map_err(|e| anyhow::anyhow!("{e}"))?;
+                    if !fname.is_empty() && !data.is_empty() {
+                        files.push((fname, data.to_vec()));
+                    }
+                }
+                None => {
+                    let text = field.text().await.map_err(|e| anyhow::anyhow!("{e}"))?;
+                    fields.entry(name).or_default().push(text);
+                }
+            }
+        }
+        Ok(Upload { fields, files })
+    }
+}
+
+async fn save_files(app: &App, task_id: i64, event_id: Option<i64>, files: &[(String, Vec<u8>)], caption: &str) -> anyhow::Result<Vec<Attachment>> {
+    let mut out = Vec::new();
+    for (name, data) in files {
+        out.push(app.store.save_attachment(task_id, event_id, name, data, caption, HUMAN).await?);
+    }
+    Ok(out)
+}
+
+fn parse_ids(s: &str) -> Vec<i64> {
+    s.split(|c: char| c == ',' || c.is_whitespace()).filter_map(|x| x.trim().trim_start_matches('#').parse().ok()).collect()
+}
+
+fn lines(s: &str) -> Vec<String> {
+    s.lines().map(|l| l.trim().trim_start_matches("- ").trim_start_matches("[ ]").trim().to_string()).filter(|l| !l.is_empty()).collect()
+}
+
+// -------------------------------------------------------------------- pages
+
+async fn dashboard(State(app): State<App>) -> R {
+    let s = &app.store;
+    let projects = s.projects(true).await?;
+    let questions = s.open_questions().await?;
+    let review = s.tasks(None, &["review".into()]).await?;
+    let active = s.tasks(None, &["in_progress".into()]).await?;
+    let feed = s.feed(None, 25).await?;
+    app.page("dashboard.html", context! { projects, questions, review, active, feed })
+}
+
+#[derive(Deserialize)]
+struct ProjectForm {
+    slug: String,
+    name: String,
+    #[serde(default)]
+    description: String,
+    #[serde(default)]
+    repo_url: String,
+    archived: Option<String>,
+}
+
+async fn create_project(State(app): State<App>, Form(f): Form<ProjectForm>) -> R {
+    let p = app.store.create_project(&f.slug, &f.name, &f.description, &f.repo_url, HUMAN).await?;
+    back(format!("/p/{}", p.slug))
+}
+
+async fn edit_project(State(app): State<App>, Path(slug): Path<String>, Form(f): Form<ProjectForm>) -> R {
+    let p = app.store.project(&slug).await?;
+    app.store.update_project(p.id, &f.name, &f.description, &f.repo_url, f.archived.is_some()).await?;
+    back(format!("/p/{slug}"))
+}
+
+#[derive(Deserialize)]
+struct BoardQuery {
+    all_done: Option<String>,
+}
+
+async fn board(State(app): State<App>, Path(slug): Path<String>, Query(q): Query<BoardQuery>) -> R {
+    let s = &app.store;
+    let project = s.project(&slug).await?;
+    let tasks = s.tasks(Some(project.id), &[]).await?;
+    let mut columns = Vec::new();
+    for st in ["todo", "in_progress", "blocked", "review", "done"] {
+        let mut items: Vec<&TaskListItem> = tasks.iter().filter(|t| t.status == st).collect();
+        let total = items.len();
+        if st == "done" {
+            items.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+            if q.all_done.is_none() {
+                items.truncate(15);
+            }
+        }
+        columns.push(json!({"status": st, "label": t(&format!("st.{st}")), "tasks": items, "total": total}));
+    }
+    let cancelled = tasks.iter().filter(|t| t.status == "cancelled").count();
+    let handoffs = s.handoffs(project.id, 1).await?;
+    let open: Vec<&TaskListItem> = tasks.iter().filter(|t| t.status != "done" && t.status != "cancelled").collect();
+    let done = tasks.iter().filter(|t| t.status == "done").count();
+    let counted = tasks.len() - cancelled;
+    app.page(
+        "board.html",
+        context! { project, columns, cancelled, handoff => handoffs.into_iter().next(), open_tasks => open, done, counted, all_done => q.all_done.is_some() },
+    )
+}
+
+async fn create_task(State(app): State<App>, Path(slug): Path<String>, up: Upload) -> R {
+    let s = &app.store;
+    let project = s.project(&slug).await?;
+    let task = s
+        .create_task(
+            &project,
+            NewTask {
+                title: up.get("title"),
+                description: up.get("description"),
+                priority: up.get("priority").parse().ok(),
+                needs_review: Some(up.checked("needs_review")),
+                auto: Some(up.checked("auto")),
+                criteria: lines(&up.get("criteria")),
+                depends_on: parse_ids(&up.get("depends_on")),
+            },
+            HUMAN,
+        )
+        .await?;
+    if !up.files.is_empty() {
+        let ev = s.event(Some(project.id), Some(task.id), "comment", HUMAN, &t("task.files_for_task"), json!({})).await?;
+        save_files(&app, task.id, Some(ev), &up.files, "").await?;
+    }
+    back(format!("/t/{}", task.id))
+}
+
+async fn task_page(State(app): State<App>, Path(id): Path<i64>) -> R {
+    let s = &app.store;
+    s.expire_leases().await?;
+    let task = s.task(id).await?;
+    let project = s.project_by_id(task.project_id).await?;
+    let criteria = s.criteria(id).await?;
+    let deps = s.deps(id).await?;
+    let blocks = s.dependents(id).await?;
+    let questions = s.task_questions(id).await?;
+    let attachments = s.attachments(id).await?;
+    let events = s.task_events(id).await?;
+    // Attachments grouped under the timeline event they were posted with.
+    let timeline: Vec<_> = events
+        .iter()
+        .map(|e| {
+            let files: Vec<&Attachment> = attachments.iter().filter(|a| a.event_id == Some(e.id)).collect();
+            json!({"event": e, "files": files})
+        })
+        .collect();
+    let loose: Vec<&Attachment> = attachments.iter().filter(|a| a.event_id.is_none()).collect();
+    let open_questions: Vec<&Question> = questions.iter().filter(|q| q.answer.is_none()).collect();
+    let done_criteria = criteria.iter().filter(|c| c.done).count();
+    app.page(
+        "task.html",
+        context! { task, project, criteria, done_criteria, deps, blocks, open_questions, attachments, timeline, loose,
+                   statuses => STATUSES, branch_hint => crate::mcp::branch_name(id, "") },
+    )
+}
+
+async fn task_comment(State(app): State<App>, Path(id): Path<i64>, up: Upload) -> R {
+    let s = &app.store;
+    let task = s.task(id).await?;
+    let body = up.get("body");
+    if body.trim().is_empty() && up.files.is_empty() {
+        return back(format!("/t/{id}"));
+    }
+    let ev = s.event(Some(task.project_id), Some(id), "comment", HUMAN, &body, json!({})).await?;
+    save_files(&app, id, Some(ev), &up.files, "").await?;
+    back(format!("/t/{id}#e{ev}"))
+}
+
+#[derive(Deserialize)]
+struct StatusForm {
+    status: String,
+    #[serde(default)]
+    note: String,
+}
+
+async fn task_status(State(app): State<App>, Path(id): Path<i64>, Form(f): Form<StatusForm>) -> R {
+    app.store.set_status(id, &f.status, HUMAN, &f.note).await?;
+    back(format!("/t/{id}"))
+}
+
+async fn task_review(State(app): State<App>, Path(id): Path<i64>, up: Upload) -> R {
+    let approve = up.get("decision") == "approve";
+    let comment = up.get("comment");
+    if !approve && comment.trim().is_empty() && up.files.is_empty() {
+        return Err(anyhow::anyhow!(t("err.changes_need_comment")).into());
+    }
+    let (_, ev) = app.store.review(id, approve, &comment).await?;
+    save_files(&app, id, Some(ev), &up.files, "").await?;
+    back(format!("/t/{id}"))
+}
+
+#[derive(Deserialize)]
+struct AnswerForm {
+    question_id: i64,
+    answer: String,
+}
+
+async fn task_answer(State(app): State<App>, Path(id): Path<i64>, Form(f): Form<AnswerForm>) -> R {
+    let q = app.store.question(f.question_id).await?;
+    if q.task_id != id {
+        return Err(anyhow::anyhow!("question does not belong to this task").into());
+    }
+    app.store.answer(f.question_id, &f.answer).await?;
+    back(format!("/t/{id}"))
+}
+
+async fn task_edit(State(app): State<App>, Path(id): Path<i64>, up: Upload) -> R {
+    let s = &app.store;
+    let cur_deps: Vec<i64> = s.deps(id).await?.into_iter().map(|d| d.id).collect();
+    let want = parse_ids(&up.get("depends_on"));
+    s.update_task(
+        id,
+        TaskPatch {
+            title: Some(up.get("title")),
+            description: Some(up.get("description")),
+            priority: up.get("priority").parse().ok(),
+            needs_review: Some(up.checked("needs_review")),
+            auto: Some(up.checked("auto")),
+            branch: Some(up.get("branch")),
+            pr_url: Some(up.get("pr_url")),
+            add_criteria: vec![],
+            add_depends_on: want.iter().filter(|d| !cur_deps.contains(d)).copied().collect(),
+            remove_depends_on: cur_deps.iter().filter(|d| !want.contains(d)).copied().collect(),
+        },
+        HUMAN,
+    )
+    .await?;
+    if !up.files.is_empty() {
+        let task = s.task(id).await?;
+        let ev = s.event(Some(task.project_id), Some(id), "comment", HUMAN, &t("task.files_added"), json!({})).await?;
+        save_files(&app, id, Some(ev), &up.files, "").await?;
+    }
+    back(format!("/t/{id}"))
+}
+
+#[derive(Deserialize)]
+struct CriterionForm {
+    text: String,
+}
+
+async fn criterion_add(State(app): State<App>, Path(id): Path<i64>, Form(f): Form<CriterionForm>) -> R {
+    for l in lines(&f.text) {
+        app.store.add_criterion(id, &l).await?;
+    }
+    back(format!("/t/{id}"))
+}
+
+async fn criterion_toggle(State(app): State<App>, Path((id, cid)): Path<(i64, i64)>) -> R {
+    let c = app.store.criteria(id).await?.into_iter().find(|c| c.id == cid).ok_or_else(|| anyhow::anyhow!("no such criterion"))?;
+    app.store.set_criterion(id, cid, !c.done, HUMAN).await?;
+    back(format!("/t/{id}"))
+}
+
+async fn criterion_delete(State(app): State<App>, Path((id, cid)): Path<(i64, i64)>) -> R {
+    app.store.delete_criterion(id, cid).await?;
+    back(format!("/t/{id}"))
+}
+
+async fn file(State(app): State<App>, Path(id): Path<i64>) -> R {
+    let a = app.store.attachment(id).await?;
+    let data = app.store.read_attachment(&a).await?;
+    // SVG and HTML could run scripts on our origin: serve them as downloads.
+    let inline = a.mime.starts_with("image/") && a.mime != "image/svg+xml" || a.mime == "application/pdf" || a.mime.starts_with("text/plain");
+    let disp = format!("{}; filename=\"{}\"", if inline { "inline" } else { "attachment" }, a.filename.replace('"', ""));
+    Ok(Response::builder()
+        .header(header::CONTENT_TYPE, &a.mime)
+        .header(header::CONTENT_DISPOSITION, disp)
+        .header(header::CACHE_CONTROL, "private, max-age=86400")
+        .header("X-Content-Type-Options", "nosniff")
+        .body(Body::from(data))?)
+}
+
+// ------------------------------------------------------------------- memory
+
+#[derive(Deserialize)]
+struct MemoryQuery {
+    q: Option<String>,
+    kind: Option<String>,
+    inactive: Option<String>,
+}
+
+async fn memory_page(app: &App, project: Option<Project>, q: MemoryQuery) -> R {
+    let s = &app.store;
+    let pid = project.as_ref().map(|p| p.id);
+    let query = q.q.clone().unwrap_or_default();
+    let kind = q.kind.clone().filter(|k| !k.is_empty());
+    let mut items = if query.trim().is_empty() && kind.is_none() {
+        s.memories(pid, project.is_some(), q.inactive.is_some()).await?
+    } else {
+        s.search_memory(pid, &query, kind.as_deref()).await?
+    };
+    if q.inactive.is_none() {
+        items.retain(|m| m.status == "active");
+    }
+    app.page(
+        "memory.html",
+        context! { project, items, q => query, kind, inactive => q.inactive.is_some(), kinds => MEMORY_KINDS },
+    )
+}
+
+async fn project_memory(State(app): State<App>, Path(slug): Path<String>, Query(q): Query<MemoryQuery>) -> R {
+    let p = app.store.project(&slug).await?;
+    memory_page(&app, Some(p), q).await
+}
+
+async fn global_memory(State(app): State<App>, Query(q): Query<MemoryQuery>) -> R {
+    memory_page(&app, None, q).await
+}
+
+#[derive(Deserialize)]
+struct MemoryForm {
+    kind: String,
+    title: String,
+    #[serde(default)]
+    body: String,
+    #[serde(default)]
+    tags: String,
+    #[serde(default)]
+    status: Option<String>,
+    #[serde(default)]
+    supersedes: Option<String>,
+    #[serde(default)]
+    scope: Option<String>,
+}
+
+async fn add_project_memory(State(app): State<App>, Path(slug): Path<String>, Form(f): Form<MemoryForm>) -> R {
+    let p = app.store.project(&slug).await?;
+    let pid = if f.scope.as_deref() == Some("global") { None } else { Some(p.id) };
+    let sup = f.supersedes.as_deref().and_then(|s| s.trim().trim_start_matches('#').parse().ok());
+    app.store.add_memory(pid, &f.kind, &f.title, &f.body, &f.tags, HUMAN, sup).await?;
+    back(format!("/p/{slug}/memory"))
+}
+
+async fn add_global_memory(State(app): State<App>, Form(f): Form<MemoryForm>) -> R {
+    let sup = f.supersedes.as_deref().and_then(|s| s.trim().trim_start_matches('#').parse().ok());
+    app.store.add_memory(None, &f.kind, &f.title, &f.body, &f.tags, HUMAN, sup).await?;
+    back("/memory")
+}
+
+async fn memory_edit(State(app): State<App>, Path(id): Path<i64>) -> R {
+    let m = app.store.memory(id).await?;
+    let project = match m.project_id {
+        Some(pid) => Some(app.store.project_by_id(pid).await?),
+        None => None,
+    };
+    app.page("memory_edit.html", context! { m, project, kinds => MEMORY_KINDS })
+}
+
+async fn memory_save(State(app): State<App>, Path(id): Path<i64>, Form(f): Form<MemoryForm>) -> R {
+    let m = app.store.update_memory(id, &f.title, &f.body, &f.tags, f.status.as_deref().unwrap_or("active"), HUMAN).await?;
+    match m.project_id {
+        Some(pid) => back(format!("/p/{}/memory", app.store.project_by_id(pid).await?.slug)),
+        None => back("/memory"),
+    }
+}
+
+// ------------------------------------------------------------ activity etc.
+
+#[derive(Deserialize)]
+struct ActivityQuery {
+    project: Option<String>,
+}
+
+async fn activity(State(app): State<App>, Query(q): Query<ActivityQuery>) -> R {
+    let project = match q.project.filter(|p| !p.is_empty()) {
+        Some(slug) => Some(app.store.project(&slug).await?),
+        None => None,
+    };
+    let feed = app.store.feed(project.as_ref().map(|p| p.id), 300).await?;
+    app.page("activity.html", context! { feed, project })
+}
+
+async fn settings(State(app): State<App>) -> R {
+    let tokens = app.store.api_tokens().await?;
+    let cfg = &app.store.cfg;
+    app.page(
+        "settings.html",
+        context! { tokens, ssh => cfg.ssh_command, base_url => cfg.base_url, new_token => "",
+                   ntfy => cfg.notify.ntfy_url.is_some(), telegram => cfg.notify.telegram_bot_token.is_some() },
+    )
+}
+
+#[derive(Deserialize)]
+struct PasswordForm {
+    current: String,
+    new: String,
+}
+
+async fn change_password(State(app): State<App>, Form(f): Form<PasswordForm>) -> R {
+    if !app.store.check_password(&f.current).await? {
+        return Err(anyhow::anyhow!(t("err.wrong_current_password")).into());
+    }
+    app.store.set_password(&f.new).await?;
+    back("/login")
+}
+
+#[derive(Deserialize)]
+struct TokenForm {
+    name: String,
+}
+
+async fn create_token(State(app): State<App>, Form(f): Form<TokenForm>) -> R {
+    let token = app.store.create_api_token(f.name.trim()).await?;
+    let tokens = app.store.api_tokens().await?;
+    let cfg = &app.store.cfg;
+    app.page(
+        "settings.html",
+        context! { tokens, ssh => cfg.ssh_command, base_url => cfg.base_url, new_token => token,
+                   ntfy => cfg.notify.ntfy_url.is_some(), telegram => cfg.notify.telegram_bot_token.is_some() },
+    )
+}
+
+async fn revoke_token(State(app): State<App>, Path(id): Path<i64>) -> R {
+    app.store.revoke_api_token(id).await?;
+    back("/settings")
+}
+
+#[derive(Deserialize)]
+struct MoveBody {
+    status: Option<String>,
+    /// Place the task right before this one; null = end of the column.
+    before: Option<i64>,
+}
+
+/// Drag & drop on the board.
+async fn api_move(State(app): State<App>, Path(id): Path<i64>, Json(b): Json<MoveBody>) -> R {
+    let t = app.store.move_task(id, b.status.as_deref(), b.before, HUMAN).await?;
+    Ok(Json(json!({"id": t.id, "status": t.status, "rank": t.rank})).into_response())
+}
+
+#[derive(Deserialize)]
+struct ShiftForm {
+    direction: String,
+}
+
+async fn task_shift(State(app): State<App>, Path(id): Path<i64>, Form(f): Form<ShiftForm>) -> R {
+    app.store.shift_task(id, &f.direction, HUMAN).await?;
+    back(format!("/t/{id}"))
+}
+
+async fn sort_by_priority(State(app): State<App>, Path(slug): Path<String>) -> R {
+    let p = app.store.project(&slug).await?;
+    app.store.sort_todo_by_priority(p.id).await?;
+    back(format!("/p/{slug}"))
+}
+
+async fn changes(State(app): State<App>) -> R {
+    Ok(Json(json!({"last": app.store.last_event_id().await?})).into_response())
+}
+
+/// POST /api/tasks/{id}/attachments  (multipart: file(s), caption, author)
+async fn api_upload(State(app): State<App>, Path(id): Path<i64>, headers: HeaderMap, up: Upload) -> R {
+    let s = &app.store;
+    let task = s.task(id).await?;
+    let author = match bearer(&headers) {
+        Some(t) => s.api_token_name(&t).await?.unwrap_or_else(|| HUMAN.into()),
+        None => HUMAN.into(),
+    };
+    let author = if up.get("author").is_empty() { author } else { up.get("author") };
+    let caption = up.get("caption");
+    let names: Vec<&str> = up.files.iter().map(|(n, _)| n.as_str()).collect();
+    let ev = s
+        .event(Some(task.project_id), Some(id), "comment", &author, &if caption.is_empty() { format!("Uploaded {}", names.join(", ")) } else { caption.clone() }, json!({}))
+        .await?;
+    let mut ids = Vec::new();
+    for (name, data) in &up.files {
+        ids.push(s.save_attachment(id, Some(ev), name, data, &caption, &author).await?.id);
+    }
+    Ok(Json(json!({"attachments": ids})).into_response())
+}

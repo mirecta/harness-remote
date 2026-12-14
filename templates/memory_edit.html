@@ -1,0 +1,13 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="crumbs small"><a href="{% if project %}/p/{{ project.slug }}/memory{% else %}/memory{% endif %}">← {{ t("common.back") }}</a></div>
+<h1>{{ t("mem.edit_title", id=m.id) }} <span class="badge mk-{{ m.kind }}">{{ m.kind|kind_label }}</span></h1>
+<form method="post" class="stack">
+  <input type="hidden" name="kind" value="{{ m.kind }}">
+  <label>{{ t("mem.f_title") }} <input name="title" value="{{ m.title }}" required></label>
+  <label>{{ t("mem.f_body") }} <textarea name="body" rows="14">{{ m.body }}</textarea></label>
+  <label>{{ t("mem.f_tags") }} <input name="tags" value="{{ m.tags }}"></label>
+  <label>{{ t("mem.f_status") }} <select name="status">{% for s in ["active","superseded","archived"] %}<option value="{{ s }}" {% if s == m.status %}selected{% endif %}>{{ s|mstatus }}</option>{% endfor %}</select></label>
+  <button class="primary">{{ t("common.save") }}</button>
+</form>
+{% endblock %}

@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="{{ lang() }}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{ t("login.title") }} · Harness</title><link rel="stylesheet" href="/static/app.css"></head>
+<body>
+<main class="narrow login">
+  <h1>🛰 harness</h1>
+  {% if not has_password %}
+    <p class="error">{{ t("login.no_password") }}<br><code>harness set-password</code></p>
+  {% else %}
+  <form method="post" action="/login" class="stack">
+    <input type="hidden" name="next" value="{{ next }}">
+    <input type="password" name="password" placeholder="{{ t("login.password") }}" autofocus required>
+    {% if error %}<p class="error">{{ error }}</p>{% endif %}
+    <button class="primary">{{ t("login.submit") }}</button>
+  </form>
+  {% endif %}
+  <p class="langs small">{% for code, label in langs %}<a href="/lang/{{ code }}" class="{% if code == lang() %}on{% endif %}">{{ label }}</a>{% endfor %}</p>
+</main>
+</body></html>

@@ -1,0 +1,44 @@
+{% extends "base.html" %}
+{% import "macros.html" as m %}
+{% block title %}{% if project %}{{ t("mem.title_project", name=project.name) }}{% else %}{{ t("mem.title_global") }}{% endif %} · Harness{% endblock %}
+{% block content %}
+{% if project %}<div class="crumbs small"><a href="/p/{{ project.slug }}">← {{ project.name }}</a></div>{% endif %}
+<div class="row between head">
+  <h1>{% if project %}{{ t("mem.title_project", name=project.name) }}{% else %}{{ t("mem.title_global") }}{% endif %}</h1>
+  <details class="pop right"><summary class="btn primary">{{ t("mem.add") }}</summary>
+    <form method="post" class="stack wide-form">
+      <div class="row">
+        <select name="kind">{% for k in kinds %}<option value="{{ k }}">{{ k|kind_label }}</option>{% endfor %}</select>
+        {% if project %}<select name="scope"><option value="project">{{ t("mem.scope_project") }}</option><option value="global">{{ t("mem.scope_global") }}</option></select>{% endif %}
+      </div>
+      <input name="title" placeholder="{{ t("mem.title_ph") }}" required>
+      <textarea name="body" rows="8" placeholder="{{ t("mem.body_ph") }}"></textarea>
+      <div class="row"><input name="tags" placeholder="{{ t("mem.tags_ph") }}" class="grow"><input name="supersedes" placeholder="{{ t("mem.supersedes_ph") }}" size="10"></div>
+      <button class="primary">{{ t("common.save") }}</button>
+    </form>
+  </details>
+</div>
+<form class="row filters" method="get">
+  <input name="q" value="{{ q }}" placeholder="{{ t("mem.search_ph") }}" class="grow">
+  <select name="kind"><option value="">{{ t("mem.all_kinds") }}</option>{% for k in kinds %}<option value="{{ k }}" {% if k == kind %}selected{% endif %}>{{ k|kind_label }}</option>{% endfor %}</select>
+  <label class="check"><input type="checkbox" name="inactive" {% if inactive %}checked{% endif %}> {{ t("mem.inactive") }}</label>
+  <button>{{ t("common.filter") }}</button>
+</form>
+<div class="memories">
+{% for mem in items %}
+  <article class="mem kind-{{ mem.kind }} {% if mem.status != 'active' %}inactive{% endif %}">
+    <div class="row between">
+      <div><span class="badge mk-{{ mem.kind }}">{{ mem.kind|kind_label }}</span> <strong>{{ mem.title }}</strong>
+        {% if project and not mem.project_id %}<span class="badge">{{ t("common.global") }}</span>{% endif %}
+        {% if mem.status != 'active' %}<span class="badge">{{ mem.status|mstatus }}{% if mem.superseded_by %} → #{{ mem.superseded_by }}{% endif %}</span>{% endif %}
+      </div>
+      <div class="small muted">#{{ mem.id }} · {{ m.author(mem.author) }} · {{ mem.updated_at|ago }} · <a href="/m/{{ mem.id }}">{{ t("common.edit") }}</a></div>
+    </div>
+    <div class="md">{{ mem.body|markdown }}</div>
+    {% if mem.tags %}<div class="small muted">🏷 {{ mem.tags }}</div>{% endif %}
+  </article>
+{% else %}
+  <p class="muted">{{ t("mem.empty") }}</p>
+{% endfor %}
+</div>
+{% endblock %}

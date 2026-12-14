@@ -1,0 +1,277 @@
+//! UI translations: English, Slovak, Czech.
+
+use std::collections::HashMap;
+use std::sync::OnceLock;
+
+pub const LANGS: &[(&str, &str)] = &[("sk", "SK"), ("cs", "CZ"), ("en", "EN")];
+pub const DEFAULT: &str = "en";
+
+tokio::task_local! {
+    /// Language of the request being handled (set by the web middleware).
+    pub static LANG: &'static str;
+}
+
+pub fn current() -> &'static str {
+    LANG.try_with(|l| *l).unwrap_or(DEFAULT)
+}
+
+pub fn normalize(code: &str) -> Option<&'static str> {
+    let c = code.trim().to_ascii_lowercase();
+    let c = c.split(['-', '_']).next().unwrap_or("");
+    LANGS.iter().map(|(l, _)| *l).find(|l| *l == c)
+}
+
+/// Picks a language from an Accept-Language header.
+pub fn from_accept_language(h: &str) -> Option<&'static str> {
+    h.split(',').filter_map(|part| normalize(part.split(';').next().unwrap_or(""))).next()
+}
+
+/// (key, en, sk, cs)
+const TABLE: &[(&str, &str, &str, &str)] = &[
+    // navigation / common
+    ("nav.overview", "Overview", "Prehľad", "Přehled"),
+    ("nav.global_memory", "Global memory", "Globálna pamäť", "Globální paměť"),
+    ("nav.activity", "Activity", "Aktivita", "Aktivita"),
+    ("nav.settings", "Settings", "Nastavenia", "Nastavení"),
+    ("nav.logout", "Log out", "Odhlásiť", "Odhlásit"),
+    ("common.save", "Save", "Uložiť", "Uložit"),
+    ("common.add", "Add", "Pridať", "Přidat"),
+    ("common.create", "Create", "Vytvoriť", "Vytvořit"),
+    ("common.back", "back", "späť", "zpět"),
+    ("common.error", "Error", "Chyba", "Chyba"),
+    ("common.you", "you", "ty", "ty"),
+    ("common.system", "system", "systém", "systém"),
+    ("common.done_of", "done", "hotovo", "hotovo"),
+    ("common.name", "Name", "Názov", "Název"),
+    ("common.description", "Description", "Popis", "Popis"),
+    ("common.priority", "Priority", "Priorita", "Priorita"),
+    ("common.filter", "Filter", "Filtrovať", "Filtrovat"),
+    ("common.revoke", "revoke", "zrušiť", "zrušit"),
+    ("common.edit", "edit", "upraviť", "upravit"),
+    ("common.global", "global", "globálne", "globálně"),
+    ("common.yes", "yes", "áno", "ano"),
+    ("common.no", "no", "nie", "ne"),
+    ("common.running", "running", "beží", "běží"),
+    ("common.answer", "Answer", "Odpovedať", "Odpovědět"),
+    ("common.answer_ph", "Answer…", "Odpoveď…", "Odpověď…"),
+    ("drop.hint", "📎 Drop images here, paste with Ctrl+V or click", "📎 Pretiahni obrázky sem, vlož cez Ctrl+V alebo klikni", "📎 Přetáhni obrázky sem, vlož přes Ctrl+V nebo klikni"),
+    // statuses, priorities, kinds
+    ("st.todo", "To do", "Na spracovanie", "K řešení"),
+    ("st.in_progress", "In progress", "Rozpracované", "Rozpracováno"),
+    ("st.blocked", "Blocked", "Blokované", "Blokováno"),
+    ("st.review", "Review", "Na kontrolu", "Ke kontrole"),
+    ("st.done", "Done", "Hotové", "Hotovo"),
+    ("st.cancelled", "Cancelled", "Zrušené", "Zrušeno"),
+    ("prio.0", "urgent", "urgentné", "urgentní"),
+    ("prio.1", "high", "vysoká", "vysoká"),
+    ("prio.2", "normal", "normálna", "normální"),
+    ("prio.3", "low", "nízka", "nízká"),
+    ("mk.decision", "Decision", "Rozhodnutie", "Rozhodnutí"),
+    ("mk.convention", "Convention", "Konvencia", "Konvence"),
+    ("mk.gotcha", "Gotcha", "Pozor na", "Pozor na"),
+    ("mk.glossary", "Glossary", "Glosár", "Glosář"),
+    ("mk.note", "Note", "Poznámka", "Poznámka"),
+    ("ev.created", "created", "vytvorené", "vytvořeno"),
+    ("ev.comment", "comment", "komentár", "komentář"),
+    ("ev.progress", "progress", "progres", "postup"),
+    ("ev.status", "status", "stav", "stav"),
+    ("ev.claim", "claim", "prevzaté", "převzato"),
+    ("ev.release", "release", "uvoľnené", "uvolněno"),
+    ("ev.question", "question", "otázka", "otázka"),
+    ("ev.answer", "answer", "odpoveď", "odpověď"),
+    ("ev.review", "review", "review", "review"),
+    ("ev.handoff", "handoff", "odovzdanie", "předání"),
+    ("ev.commit", "commit", "commit", "commit"),
+    ("ev.memory", "memory", "pamäť", "paměť"),
+    ("ev.usage", "usage", "spotreba", "spotřeba"),
+    ("ev.edited", "edited", "upravené", "upraveno"),
+    // time
+    ("time.now", "just now", "práve teraz", "právě teď"),
+    ("time.soon", "in a moment", "o chvíľu", "za chvíli"),
+    ("time.ago", "{n} {u} ago", "pred {n} {u}", "před {n} {u}"),
+    ("time.in", "in {n} {u}", "o {n} {u}", "za {n} {u}"),
+    ("time.d", "d", "d", "d"),
+    // login
+    ("login.title", "Log in", "Prihlásenie", "Přihlášení"),
+    ("login.password", "Password", "Heslo", "Heslo"),
+    ("login.submit", "Log in", "Prihlásiť", "Přihlásit"),
+    ("login.wrong", "Wrong password", "Nesprávne heslo", "Špatné heslo"),
+    ("login.no_password", "No password set yet. On the server run:", "Heslo ešte nie je nastavené. Na serveri spusti:", "Heslo ještě není nastavené. Na serveru spusť:"),
+    // dashboard
+    ("dash.waiting", "Waiting for you", "Čaká na teba", "Čeká na tebe"),
+    ("dash.in_review", "In review", "Na kontrolu", "Ke kontrole"),
+    ("dash.projects", "Projects", "Projekty", "Projekty"),
+    ("dash.new_project", "+ New project", "+ Nový projekt", "+ Nový projekt"),
+    ("dash.slug_ph", "slug (e.g. my-app) — also goes into .harness", "slug (napr. moja-appka) — aj do súboru .harness", "slug (např. moje-appka) — i do souboru .harness"),
+    ("dash.repo_ph", "Git repo URL (optional)", "Git repo URL (voliteľné)", "Git repo URL (volitelné)"),
+    ("dash.desc_ph", "Project description (markdown)", "Popis projektu (markdown)", "Popis projektu (markdown)"),
+    ("dash.no_projects", "No projects yet. Create one, or let an agent do it (create_project).", "Zatiaľ žiadne projekty. Vytvor prvý, alebo to nechaj na agentovi (create_project).", "Zatím žádné projekty. Vytvoř první, nebo to nech na agentovi (create_project)."),
+    ("dash.active", "Being worked on", "Práve sa robí", "Právě se dělá"),
+    ("dash.recent", "Recent activity", "Posledná aktivita", "Poslední aktivita"),
+    ("feed.empty", "Nothing happened yet.", "Nič sa ešte nestalo.", "Ještě se nic nestalo."),
+    // board
+    ("board.memory", "🧠 Memory & decisions", "🧠 Pamäť a rozhodnutia", "🧠 Paměť a rozhodnutí"),
+    ("board.activity", "📜 Activity", "📜 Aktivita", "📜 Aktivita"),
+    ("board.project", "⚙ Project", "⚙ Projekt", "⚙ Projekt"),
+    ("board.repo_url", "Repo URL", "Repo URL", "Repo URL"),
+    ("board.archived", "Archived", "Archivovaný", "Archivovaný"),
+    ("board.new_task", "+ New task", "+ Nový task", "+ Nový úkol"),
+    ("board.title_ph", "What needs to be done", "Čo treba spraviť", "Co je potřeba udělat"),
+    ("board.desc_ph", "Description, context, links… (markdown)", "Popis, kontext, odkazy… (markdown)", "Popis, kontext, odkazy… (markdown)"),
+    ("board.criteria_ph", "Acceptance criteria — one per line", "Akceptačné kritériá — jedno na riadok", "Akceptační kritéria — jedno na řádek"),
+    ("board.depends_on", "Depends on", "Závisí od", "Závisí na"),
+    ("board.needs_review", "Review when finished", "Po dokončení review", "Po dokončení review"),
+    ("board.auto", "⚡ Autonomous worker may take it", "⚡ Smie zobrať autonómny worker", "⚡ Smí převzít autonomní worker"),
+    ("board.create_task", "Create task", "Vytvoriť task", "Vytvořit úkol"),
+    ("board.project_desc", "Project description", "Popis projektu", "Popis projektu"),
+    ("board.last_handoff", "Last handoff", "Posledné odovzdanie", "Poslední předání"),
+    ("board.next", "Next:", "Ďalej:", "Dále:"),
+    ("board.show_all", "show all {n}", "zobraziť všetkých {n}", "zobrazit všech {n}"),
+    ("board.cancelled_hidden", "{n} cancelled tasks are hidden.", "{n} zrušených taskov nie je zobrazených.", "{n} zrušených úkolů není zobrazeno."),
+    ("board.sort_prio", "⇅ Sort by priority", "⇅ Zoradiť podľa priority", "⇅ Seřadit podle priority"),
+    ("board.sort_confirm", "Reorder the To do column by priority?", "Zoradiť stĺpec Na spracovanie podľa priority?", "Seřadit sloupec K řešení podle priority?"),
+    ("board.drag_hint", "Drag cards to reorder — agents take tasks from the top of To do.", "Poradie zmeníš ťahaním kariet — agenti berú tasky zhora stĺpca Na spracovanie.", "Pořadí změníš přetažením karet — agenti berou úkoly shora sloupce K řešení."),
+    ("card.criteria", "Criteria", "Kritériá", "Kritéria"),
+    ("card.attachments", "Attachments", "Prílohy", "Přílohy"),
+    ("card.questions", "Open questions", "Otvorené otázky", "Otevřené otázky"),
+    ("card.deps", "Waiting on dependencies", "Čaká na závislosti", "Čeká na závislosti"),
+    ("card.auto", "May be taken by the autonomous worker", "Môže zobrať autonómny worker", "Může převzít autonomní worker"),
+    // task
+    ("task.review", "👁 Review", "👁 Review", "👁 Review"),
+    ("task.review_hint", "Check the screenshots in the timeline below. Approve, or send back with a comment — you can attach an image marking the problem.", "Pozri screenshoty v timeline nižšie. Schváľ alebo vráť s komentárom — môžeš priložiť obrázok s vyznačeným problémom.", "Podívej se na screenshoty v timeline níže. Schval nebo vrať s komentářem — můžeš přiložit obrázek s vyznačeným problémem."),
+    ("task.review_comment_ph", "Comment (required when sending back)…", "Komentár (pri vrátení povinný)…", "Komentář (při vrácení povinný)…"),
+    ("task.approve", "✅ Approve → Done", "✅ Schváliť → Hotové", "✅ Schválit → Hotovo"),
+    ("task.request_changes", "↩ Send back for rework", "↩ Vrátiť na prepracovanie", "↩ Vrátit k přepracování"),
+    ("task.question_from", "❓ Question from", "❓ Otázka od", "❓ Otázka od"),
+    ("task.no_description", "No description.", "Bez popisu.", "Bez popisu."),
+    ("task.criteria", "Acceptance criteria", "Akceptačné kritériá", "Akceptační kritéria"),
+    ("task.delete_criterion", "Delete criterion?", "Zmazať kritérium?", "Smazat kritérium?"),
+    ("task.add_criterion_ph", "Add criterion…", "Pridať kritérium…", "Přidat kritérium…"),
+    ("task.timeline", "Timeline", "Timeline", "Timeline"),
+    ("task.comment_ph", "Comment for the agent (markdown)…", "Komentár pre agenta (markdown)…", "Komentář pro agenta (markdown)…"),
+    ("task.add_comment", "Add comment", "Pridať komentár", "Přidat komentář"),
+    ("task.status", "Status", "Stav", "Stav"),
+    ("task.agent", "Agent", "Agent", "Agent"),
+    ("task.lease", "lease", "lease", "lease"),
+    ("task.review_flag", "Review", "Review", "Review"),
+    ("task.branch", "Branch", "Branch", "Branch"),
+    ("task.pr", "PR", "PR", "PR"),
+    ("task.work_time", "Work time", "Čas práce", "Čas práce"),
+    ("task.tokens", "Tokens", "Tokeny", "Tokeny"),
+    ("task.created", "Created", "Vytvorený", "Vytvořen"),
+    ("task.completed", "Done", "Hotový", "Hotov"),
+    ("task.depends_on", "Depends on", "Závisí od", "Závisí na"),
+    ("task.blocks", "Blocks", "Blokuje", "Blokuje"),
+    ("task.attachments", "Attachments", "Prílohy", "Přílohy"),
+    ("task.edit", "✎ Edit task", "✎ Upraviť task", "✎ Upravit úkol"),
+    ("task.title", "Title", "Názov", "Název"),
+    ("task.pr_url", "PR URL", "PR URL", "PR URL"),
+    ("task.needs_review", "Requires review", "Vyžaduje review", "Vyžaduje review"),
+    ("task.auto", "⚡ Autonomous worker", "⚡ Autonómny worker", "⚡ Autonomní worker"),
+    ("task.order", "Order", "Poradie", "Pořadí"),
+    ("task.to_top", "⤒ To top", "⤒ Na začiatok", "⤒ Na začátek"),
+    ("task.up", "↑", "↑", "↑"),
+    ("task.down", "↓", "↓", "↓"),
+    ("task.to_bottom", "⤓ To bottom", "⤓ Na koniec", "⤓ Na konec"),
+    ("task.files_for_task", "Files for the task", "Podklady k tasku", "Podklady k úkolu"),
+    ("task.files_added", "Files added", "Pridané podklady", "Přidány podklady"),
+    ("err.changes_need_comment", "When sending a task back, say what to change", "Pri vrátení tasku napíš, čo treba zmeniť", "Při vrácení úkolu napiš, co je potřeba změnit"),
+    ("err.wrong_current_password", "Current password does not match", "Aktuálne heslo nesedí", "Aktuální heslo nesedí"),
+    // memory
+    ("mem.title_project", "🧠 Memory: {name}", "🧠 Pamäť: {name}", "🧠 Paměť: {name}"),
+    ("mem.title_global", "🧠 Global memory", "🧠 Globálna pamäť", "🧠 Globální paměť"),
+    ("mem.add", "+ Add", "+ Pridať", "+ Přidat"),
+    ("mem.scope_project", "this project only", "len tento projekt", "jen tento projekt"),
+    ("mem.scope_global", "global", "globálne", "globálně"),
+    ("mem.title_ph", "Title — e.g. “We use SQLite, not Postgres”", "Nadpis — napr. „Používame SQLite, nie Postgres“", "Nadpis — např. „Používáme SQLite, ne Postgres“"),
+    ("mem.body_ph", "For a decision: Context · Decision · Why · Rejected alternatives (markdown)", "Pri rozhodnutí: Kontext · Rozhodnutie · Prečo · Zamietnuté alternatívy (markdown)", "U rozhodnutí: Kontext · Rozhodnutí · Proč · Zamítnuté alternativy (markdown)"),
+    ("mem.tags_ph", "tags, comma separated", "tagy, oddelené čiarkou", "tagy, oddělené čárkou"),
+    ("mem.supersedes_ph", "replaces #id", "nahrádza #id", "nahrazuje #id"),
+    ("mem.search_ph", "Search…", "Hľadať…", "Hledat…"),
+    ("mem.all_kinds", "all kinds", "všetky typy", "všechny typy"),
+    ("mem.inactive", "include inactive", "aj neaktívne", "i neaktivní"),
+    ("mem.empty", "Nothing here yet. Agents record decisions and conventions here via add_memory.", "Nič tu nie je. Agenti sem zapisujú rozhodnutia a konvencie cez add_memory.", "Nic tu není. Agenti sem zapisují rozhodnutí a konvence přes add_memory."),
+    ("mem.edit_title", "Edit #{id}", "Upraviť #{id}", "Upravit #{id}"),
+    ("mem.f_title", "Title", "Nadpis", "Nadpis"),
+    ("mem.f_body", "Content", "Obsah", "Obsah"),
+    ("mem.f_tags", "Tags", "Tagy", "Tagy"),
+    ("mem.f_status", "Status", "Stav", "Stav"),
+    ("ms.active", "active", "aktívne", "aktivní"),
+    ("ms.superseded", "superseded", "nahradené", "nahrazeno"),
+    ("ms.archived", "archived", "archivované", "archivováno"),
+    // activity
+    ("act.title", "📜 Activity", "📜 Aktivita", "📜 Aktivita"),
+    ("act.hint", "Audit log — everything you or the agents did (last 300 events).", "Audit log — všetko, čo ty alebo agenti spravili (posledných 300 udalostí).", "Audit log — vše, co jsi ty nebo agenti udělali (posledních 300 událostí)."),
+    // settings
+    ("set.title", "⚙ Settings", "⚙ Nastavenia", "⚙ Nastavení"),
+    ("set.connect", "Connecting an agent (Zed / Claude Code)", "Pripojenie agenta (Zed / Claude Code)", "Připojení agenta (Zed / Claude Code)"),
+    ("set.zed_hint", "Add to ~/.config/zed/settings.json on every machine (use the machine name after --agent):", "Do ~/.config/zed/settings.json na každom PC (meno za --agent nech je meno toho PC):", "Do ~/.config/zed/settings.json na každém PC (jméno za --agent ať je jméno toho PC):"),
+    ("set.cc_hint", "For Claude Code in a terminal:", "Pre Claude Code v termináli:", "Pro Claude Code v terminálu:"),
+    ("set.harness_file", "Put a .harness file with the project slug (first line) in the root of each repo.", "Do koreňa každého repa daj súbor .harness so slugom projektu (prvý riadok).", "Do kořene každého repa dej soubor .harness se slugem projektu (první řádek)."),
+    ("set.upload_hint", "Agents upload images like this:", "Agent nahráva obrázky takto:", "Agent nahrává obrázky takto:"),
+    ("set.notifications", "Notifications", "Notifikácie", "Notifikace"),
+    ("set.on", "✅ on", "✅ zapnuté", "✅ zapnuto"),
+    ("set.off", "❌ off", "❌ vypnuté", "❌ vypnuto"),
+    ("set.notify_hint", "Configured in /etc/harness/config.toml, section [notify].", "Nastavuje sa v /etc/harness/config.toml v sekcii [notify].", "Nastavuje se v /etc/harness/config.toml v sekci [notify]."),
+    ("set.tokens", "API tokens", "API tokeny", "API tokeny"),
+    ("set.token_hint", "For uploads over HTTPS:", "Na upload cez HTTPS:", "Pro upload přes HTTPS:"),
+    ("set.new_token", "New token (shown only now):", "Nový token (zobrazí sa len teraz):", "Nový token (zobrazí se jen teď):"),
+    ("set.token_name_ph", "name (e.g. ci)", "názov (napr. ci)", "název (např. ci)"),
+    ("set.create_token", "Create token", "Vytvoriť token", "Vytvořit token"),
+    ("set.password", "Change password", "Zmena hesla", "Změna hesla"),
+    ("set.current_pw", "Current password", "Aktuálne heslo", "Aktuální heslo"),
+    ("set.new_pw", "New password (min. 8 characters)", "Nové heslo (min. 8 znakov)", "Nové heslo (min. 8 znaků)"),
+    ("set.change", "Change", "Zmeniť", "Změnit"),
+    ("set.language", "Language", "Jazyk", "Jazyk"),
+];
+
+fn table() -> &'static HashMap<&'static str, [&'static str; 3]> {
+    static T: OnceLock<HashMap<&'static str, [&'static str; 3]>> = OnceLock::new();
+    T.get_or_init(|| TABLE.iter().map(|(k, en, sk, cs)| (*k, [*en, *sk, *cs])).collect())
+}
+
+/// Translates `key` into `lang`; unknown keys are returned as-is.
+pub fn tr(lang: &str, key: &str) -> String {
+    match table().get(key) {
+        Some(v) => match lang {
+            "sk" => v[1],
+            "cs" => v[2],
+            _ => v[0],
+        }
+        .to_string(),
+        None => key.to_string(),
+    }
+}
+
+/// Translation in the current request's language.
+pub fn t(key: &str) -> String {
+    tr(current(), key)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every t("…") used in a template must exist in the table.
+    #[test]
+    fn templates_use_known_keys() {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/templates");
+        let mut missing = Vec::new();
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            let text = std::fs::read_to_string(&path).unwrap();
+            for part in text.split("t(\"").skip(1) {
+                let key = part.split('"').next().unwrap();
+                if !key.ends_with('.') && !table().contains_key(key) {
+                    missing.push(format!("{}: {key}", path.file_name().unwrap().to_string_lossy()));
+                }
+            }
+        }
+        assert!(missing.is_empty(), "missing translations: {missing:?}");
+    }
+
+    #[test]
+    fn no_duplicate_keys() {
+        assert_eq!(table().len(), TABLE.len());
+    }
+}

@@ -1,0 +1,50 @@
+{% extends "base.html" %}
+{% block title %}{{ t("nav.settings") }} · Harness{% endblock %}
+{% block content %}
+<h1>{{ t("set.title") }}</h1>
+
+<section>
+  <h2>{{ t("set.language") }}</h2>
+  <p class="langs">{% for code, label in langs %}<a href="/lang/{{ code }}" class="{% if code == lang() %}on{% endif %}">{{ label }}</a>{% endfor %}</p>
+</section>
+
+<section>
+  <h2>{{ t("set.connect") }}</h2>
+  <p>{{ t("set.zed_hint") }}</p>
+<pre>"context_servers": {
+  "harness": {
+    "command": "ssh",
+    "args": ["server", "harness", "mcp", "--agent", "PC-NAME"]
+  }
+}</pre>
+  <p>{{ t("set.cc_hint") }}</p>
+  <pre>claude mcp add --scope user harness -- ssh server harness mcp --agent PC-NAME</pre>
+  <p>{{ t("set.harness_file") }}</p>
+  <p>{{ t("set.upload_hint") }}</p>
+  <pre>{{ ssh }} upload --task 12 --name shot.png --caption "…" &lt; shot.png</pre>
+</section>
+
+<section>
+  <h2>{{ t("set.notifications") }}</h2>
+  <p>ntfy: {% if ntfy %}{{ t("set.on") }}{% else %}{{ t("set.off") }}{% endif %} · Telegram: {% if telegram %}{{ t("set.on") }}{% else %}{{ t("set.off") }}{% endif %}</p>
+  <p class="small muted">{{ t("set.notify_hint") }}</p>
+</section>
+
+<section>
+  <h2>{{ t("set.tokens") }}</h2>
+  <p class="small muted">{{ t("set.token_hint") }} <code>curl -H "Authorization: Bearer TOKEN" -F file=@shot.png -F caption=… {{ base_url }}/api/tasks/12/attachments</code></p>
+  {% if new_token %}<p class="qbox">{{ t("set.new_token") }} <code>{{ new_token }}</code></p>{% endif %}
+  <ul>{% for tok in tokens %}<li>{{ tok[1] }} <span class="muted small">{{ tok[2] }}</span>
+    <form method="post" action="/settings/tokens/{{ tok[0] }}/revoke" class="inline"><button class="link">{{ t("common.revoke") }}</button></form></li>{% endfor %}</ul>
+  <form method="post" action="/settings/tokens" class="row"><input name="name" placeholder="{{ t("set.token_name_ph") }}" required><button>{{ t("set.create_token") }}</button></form>
+</section>
+
+<section>
+  <h2>{{ t("set.password") }}</h2>
+  <form method="post" action="/settings/password" class="stack narrow-form">
+    <input type="password" name="current" placeholder="{{ t("set.current_pw") }}" required>
+    <input type="password" name="new" placeholder="{{ t("set.new_pw") }}" required minlength="8">
+    <button>{{ t("set.change") }}</button>
+  </form>
+</section>
+{% endblock %}
