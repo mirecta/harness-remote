@@ -1,7 +1,7 @@
 {% macro author(a) -%}
-{%- if a == "human" -%}<span class="who human">👤 {{ t("common.you") }}</span>
-{%- elif a == "system" -%}<span class="who system">⚙ {{ t("common.system") }}</span>
-{%- else -%}<span class="who agent">🤖 {{ a }}</span>{%- endif -%}
+{%- if a == "human" -%}<span class="who human"><span class="avatar human">👤</span>{{ t("common.you") }}</span>
+{%- elif a == "system" -%}<span class="who system"><span class="avatar system">⚙</span>{{ t("common.system") }}</span>
+{%- else -%}<span class="who agent" title="agent {{ a }}"><span class="avatar" style="--h: {{ a|hue }}">{{ a|initials }}</span>{{ a }}</span>{%- endif -%}
 {%- endmacro %}
 
 {% macro status(s) -%}<span class="badge st-{{ s }}">{{ s|status_label }}</span>{%- endmacro %}
@@ -21,7 +21,7 @@
   <div class="bar"><span style="width: {{ (100 * t_.criteria_done / t_.criteria_total)|int }}%"></span></div>
   {% endif %}
   <div class="card-meta">
-    {% if t_.assignee %}<span class="who agent">🤖 {{ t_.assignee }}</span>{% endif %}
+    {% if t_.assignee %}{{ author(t_.assignee) }}{% endif %}
     {% if t_.criteria_total > 0 %}<span title="{{ t("card.criteria") }}">☑ {{ t_.criteria_done }}/{{ t_.criteria_total }}</span>{% endif %}
     {% if t_.attachments > 0 %}<span title="{{ t("card.attachments") }}">🖼 {{ t_.attachments }}</span>{% endif %}
     {% if t_.open_questions > 0 %}<span class="warn" title="{{ t("card.questions") }}">❓ {{ t_.open_questions }}</span>{% endif %}

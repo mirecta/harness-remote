@@ -56,11 +56,11 @@
 </div>
 {% endif %}
 
-<p class="muted small">{{ t("board.drag_hint") }}</p>
+<p class="muted small board-hint">{{ t("board.drag_hint") }}</p>
 <div class="board" data-board>
 {% for col in columns %}
   <div class="col col-{{ col.status }}" data-status="{{ col.status }}">
-    <h3>{{ col.label }} <span class="muted">{{ col.total }}</span></h3>
+    <h3>{{ col.label }} <span class="count">{{ col.total }}</span></h3>
     <div class="col-cards">
     {% for x in col.tasks %}{{ m.card(x, false, loop.index if col.status == "todo" else none) }}{% endfor %}
     </div>

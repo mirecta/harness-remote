@@ -48,6 +48,16 @@ pub fn environment(cfg: &Config) -> Environment<'static> {
     env.add_filter("kind_label", |s: String| t(&format!("mk.{s}")));
     env.add_filter("ev_label", |s: String| t(&format!("ev.{s}")));
     env.add_filter("mstatus", |s: String| t(&format!("ms.{s}")));
+    env.add_filter("hue", |s: String| s.bytes().fold(7u32, |h, b| h.wrapping_mul(31).wrapping_add(b as u32)) % 360);
+    env.add_filter("initials", |s: String| {
+        let parts: Vec<&str> = s.split(|c: char| !c.is_alphanumeric()).filter(|p| !p.is_empty()).collect();
+        let txt: String = match parts.as_slice() {
+            [a, b, ..] => a.chars().take(1).chain(b.chars().take(1)).collect(),
+            [a] => a.chars().take(2).collect(),
+            [] => "?".into(),
+        };
+        txt.to_uppercase()
+    });
     env.add_filter("is_agent", |s: String| s != "human" && s != "system");
     env.add_filter("fromjson", |s: String| serde_json::from_str::<serde_json::Value>(&s).map(Value::from_serialize).unwrap_or(Value::UNDEFINED));
     env

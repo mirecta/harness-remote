@@ -1,19 +1,25 @@
 <!doctype html>
 <html lang="{{ lang() }}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{{ t("login.title") }} · Harness</title><link rel="stylesheet" href="/static/app.css"></head>
-<body>
-<main class="narrow login">
-  <h1>🛰 harness</h1>
+<title>{{ t("login.title") }} · Harness</title>
+<script>try{var t=localStorage.getItem("theme");if(t)document.documentElement.dataset.theme=t}catch(e){}</script>
+<link rel="stylesheet" href="/static/app.css"></head>
+<body class="login-page">
+<div class="login-card">
+  <div class="logo"><span class="mark"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="3" fill="currentColor"/><ellipse cx="12" cy="12" rx="10" ry="4.2" transform="rotate(-30 12 12)"/></svg></span>harness</div>
   {% if not has_password %}
     <p class="error">{{ t("login.no_password") }}<br><code>harness set-password</code></p>
   {% else %}
   <form method="post" action="/login" class="stack">
     <input type="hidden" name="next" value="{{ next }}">
     <input type="password" name="password" placeholder="{{ t("login.password") }}" autofocus required>
-    {% if error %}<p class="error">{{ error }}</p>{% endif %}
-    <button class="primary">{{ t("login.submit") }}</button>
+    {% if error %}<p class="error small">{{ error }}</p>{% endif %}
+    <button class="primary" style="justify-content:center">{{ t("login.submit") }}</button>
   </form>
   {% endif %}
-  <p class="langs small">{% for code, label in langs %}<a href="/lang/{{ code }}" class="{% if code == lang() %}on{% endif %}">{{ label }}</a>{% endfor %}</p>
-</main>
+  <div class="foot">
+    <span class="langs">{% for code, label in langs %}<a href="/lang/{{ code }}" class="{% if code == lang() %}on{% endif %}">{{ label }}</a>{% endfor %}</span>
+    <button class="icon-btn" data-theme-toggle title="Theme"></button>
+  </div>
+</div>
+<script src="/static/app.js"></script>
 </body></html>
