@@ -4,14 +4,26 @@ document.querySelectorAll("[data-drop]").forEach((zone) => {
   const previews = zone.querySelector(".previews");
   const form = zone.closest("form");
 
+  const auto = form && form.hasAttribute("data-autosubmit");
+  const submit = () => {
+    if (!auto || !input.files.length) return;
+    zone.classList.add("uploading");
+    zone.querySelector("span").textContent = document.documentElement.dataset.uploading || "…";
+    form.submit();
+  };
+  // Firefox may restore a file input after reload; an auto-upload zone must start empty.
+  if (auto) { input.value = ""; window.addEventListener("pageshow", () => { input.value = ""; }); }
   const add = (files) => {
     const dt = new DataTransfer();
-    for (const f of input.files) dt.items.add(f);
+    if (!auto) for (const f of input.files) dt.items.add(f);
     for (const f of files) dt.items.add(f);
     input.files = dt.files;
     render();
+    submit();
   };
   const render = () => {
+    const btn = form && form.querySelector("[data-upload-btn]");
+    if (btn) btn.hidden = !input.files.length;
     previews.innerHTML = "";
     for (const f of input.files) {
       if (f.type.startsWith("image/")) {
@@ -26,7 +38,7 @@ document.querySelectorAll("[data-drop]").forEach((zone) => {
       }
     }
   };
-  input.addEventListener("change", render);
+  input.addEventListener("change", () => { render(); submit(); });
   ["dragenter", "dragover"].forEach((ev) =>
     zone.addEventListener(ev, (e) => { e.preventDefault(); zone.classList.add("over"); }));
   ["dragleave", "drop"].forEach((ev) =>
@@ -38,6 +50,16 @@ document.querySelectorAll("[data-drop]").forEach((zone) => {
       const f = i.getAsFile();
       const ext = (f.type.split("/")[1] || "png").replace("jpeg", "jpg");
       return new File([f], f.name && f.name !== "image.png" ? f.name : `paste-${Date.now()}-${n}.${ext}`, { type: f.type });
+    });
+    if (files.length) { e.preventDefault(); add(files); }
+  });
+  // An auto-upload zone also takes images pasted anywhere on the page outside other forms.
+  auto && document.addEventListener("paste", (e) => {
+    if (e.target.closest && e.target.closest("form")) return;
+    const files = [...e.clipboardData.items].filter((i) => i.kind === "file").map((i, n) => {
+      const f = i.getAsFile();
+      const ext = (f.type.split("/")[1] || "png").replace("jpeg", "jpg");
+      return new File([f], `paste-${Date.now()}-${n}.${ext}`, { type: f.type });
     });
     if (files.length) { e.preventDefault(); add(files); }
   });

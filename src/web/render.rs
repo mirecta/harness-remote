@@ -25,6 +25,7 @@ pub fn environment(cfg: &Config) -> Environment<'static> {
         "workspace.html"
     );
     env.add_global("base_url", cfg.base_url.clone());
+    env.add_global("asset_v", super::asset_version());
     env.add_global("ssh_command", cfg.ssh_command.clone());
     env.add_function("t", |key: String, kwargs: minijinja::value::Kwargs| -> Result<String, minijinja::Error> {
         let mut out = t(&key);

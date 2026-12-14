@@ -29,7 +29,7 @@
         <button class="primary">{{ t("common.save") }}</button>
       </form>
     </details>
-    <details class="pop right" {% if not open_tasks and not done %}open{% endif %}><summary class="btn primary">{{ t("board.new_task") }}</summary>
+    <details class="pop right"><summary class="btn primary">{{ t("board.new_task") }}</summary>
       <form method="post" action="/p/{{ project.slug }}/tasks" enctype="multipart/form-data" class="stack wide-form">
         <input name="title" placeholder="{{ t("board.title_ph") }}" required autofocus>
         <textarea name="description" rows="6" placeholder="{{ t("board.desc_ph") }}"></textarea>

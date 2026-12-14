@@ -5,11 +5,29 @@
 <div class="crumbs small"><a href="/p/{{ project.slug }}">← {{ project.name }}</a></div>
 <div class="row between head">
   <h1><span class="muted">#{{ task.id }}</span> {{ task.title }}</h1>
-  {{ m.status(task.status) }}
+  <div class="row">
+    {{ m.status(task.status) }}
+    <button type="button" onclick="const d=document.getElementById('task-edit'); d.open=!d.open; if(d.open) d.querySelector('input[name=title]').focus()">{{ t("task.edit") }}</button>
+  </div>
 </div>
 
 <div class="task-layout">
 <div class="task-main">
+  <details class="edit-main" id="task-edit">
+    <summary hidden></summary>
+    <form method="post" action="/t/{{ task.id }}/edit" enctype="multipart/form-data" class="stack edit-form">
+      <label>{{ t("task.title") }} <input name="title" value="{{ task.title }}" required></label>
+      <label>{{ t("common.description") }} <textarea name="description" rows="16">{{ task.description }}</textarea></label>
+      <label>{{ t("common.priority") }} <select name="priority">{% for p in [0,1,2,3] %}<option value="{{ p }}" {% if p == task.priority %}selected{% endif %}>{{ p|prio }}</option>{% endfor %}</select></label>
+      <label>{{ t("task.depends_on") }} <input name="depends_on" value="{% for d in deps %}#{{ d.id }} {% endfor %}"></label>
+      <label>{{ t("task.branch") }} <input name="branch" value="{{ task.branch }}" placeholder="{{ branch_hint }}…"></label>
+      <label>{{ t("task.pr_url") }} <input name="pr_url" value="{{ task.pr_url }}"></label>
+      <label class="check"><input type="checkbox" name="needs_review" {% if task.needs_review %}checked{% endif %}> {{ t("task.needs_review") }}</label>
+      <label class="check"><input type="checkbox" name="auto" {% if task.auto %}checked{% endif %}> {{ t("task.auto") }}</label>
+      {{ m.filedrop() }}
+      <div class="row"><button class="primary">{{ t("common.save") }}</button><button type="button" onclick="this.closest('details').open=false">{{ t("common.cancel") }}</button></div>
+    </form>
+  </details>
 
   {% if task.status == "review" %}
   <section class="review-box">
@@ -36,6 +54,18 @@
 
   <section class="md desc-box">
     {% if task.description %}{{ task.description|markdown }}{% else %}<p class="muted">{{ t("task.no_description") }}</p>{% endif %}
+  </section>
+
+  <section id="images">
+    <h3>{{ t("task.images") }} {% if attachments %}<span class="muted small">{{ attachments|length }}</span>{% endif %}</h3>
+    {% if attachments %}<div class="gallery">{% for a in attachments %}
+      <div class="att">{{ m.thumb(a) }}
+        <form method="post" action="/t/{{ task.id }}/files/{{ a.id }}/delete" onsubmit="return confirm('{{ t("task.delete_file") }}')"><button class="att-del" title="{{ t("task.delete_file") }}">✕</button></form>
+      </div>{% endfor %}</div>{% endif %}
+    <form method="post" action="/t/{{ task.id }}/files" enctype="multipart/form-data" data-autosubmit autocomplete="off" class="stack">
+      {{ m.filedrop() }}
+      <button class="primary" data-upload-btn hidden>{{ t("task.upload") }}</button>
+    </form>
   </section>
 
   <section>
@@ -125,26 +155,7 @@
   <ul class="deps">{% for d in blocks %}<li><a href="/t/{{ d.id }}">#{{ d.id }} {{ d.title }}</a> {{ m.status(d.status) }}</li>{% endfor %}</ul>
   {% endif %}
 
-  {% if attachments %}
-  <h4>{{ t("task.attachments") }} ({{ attachments|length }})</h4>
-  <div class="gallery small-g">{% for a in attachments %}{{ m.thumb(a) }}{% endfor %}</div>
-  {% endif %}
 
-  <details class="edit">
-    <summary class="btn">{{ t("task.edit") }}</summary>
-    <form method="post" action="/t/{{ task.id }}/edit" enctype="multipart/form-data" class="stack">
-      <label>{{ t("task.title") }} <input name="title" value="{{ task.title }}" required></label>
-      <label>{{ t("common.description") }} <textarea name="description" rows="10">{{ task.description }}</textarea></label>
-      <label>{{ t("common.priority") }} <select name="priority">{% for p in [0,1,2,3] %}<option value="{{ p }}" {% if p == task.priority %}selected{% endif %}>{{ p|prio }}</option>{% endfor %}</select></label>
-      <label>{{ t("task.depends_on") }} <input name="depends_on" value="{% for d in deps %}#{{ d.id }} {% endfor %}"></label>
-      <label>{{ t("task.branch") }} <input name="branch" value="{{ task.branch }}" placeholder="{{ branch_hint }}…"></label>
-      <label>{{ t("task.pr_url") }} <input name="pr_url" value="{{ task.pr_url }}"></label>
-      <label class="check"><input type="checkbox" name="needs_review" {% if task.needs_review %}checked{% endif %}> {{ t("task.needs_review") }}</label>
-      <label class="check"><input type="checkbox" name="auto" {% if task.auto %}checked{% endif %}> {{ t("task.auto") }}</label>
-      {{ m.filedrop() }}
-      <button class="primary">{{ t("common.save") }}</button>
-    </form>
-  </details>
 </aside>
 </div>
 {% endblock %}

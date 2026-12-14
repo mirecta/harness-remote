@@ -504,3 +504,19 @@ main.ws-main { max-width: none; padding: 0; }
   .files { grid-template-columns: 1fr; }
   .tree-col { max-height: 40vh; border-right: 0; border-bottom: 1px solid var(--line); }
 }
+
+/* task edit form (main column) */
+details.edit-main > summary { display: none; }
+details.edit-main[open] { margin-bottom: 1.2rem; }
+.edit-form { background: var(--bg-elev); border: 1px solid var(--accent); border-radius: var(--radius); padding: 1.1rem 1.2rem; box-shadow: var(--shadow); }
+.edit-form textarea[name=description] { font-family: "JetBrains Mono", ui-monospace, monospace; font-size: .85rem; line-height: 1.5; }
+label > input, label > textarea, label > select { font-weight: 400; }
+.drop.uploading { opacity: .7; pointer-events: none; border-style: solid; }
+#images .gallery { margin-bottom: .6rem; }
+
+.gallery .att { position: relative; }
+.att form { position: absolute; top: 4px; right: 4px; margin: 0; }
+.att-del { padding: .1rem .45rem; font-size: .8rem; line-height: 1.2; border-radius: 999px; background: rgba(0,0,0,.6); color: #fff; border: 0; opacity: 0; transition: opacity .15s; }
+.att:hover .att-del, .att-del:focus { opacity: 1; }
+.att-del:hover { background: var(--c-bad); }
+@media (hover: none) { .att-del { opacity: 1; } }

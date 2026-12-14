@@ -783,6 +783,19 @@ impl Store {
         Ok(sqlx::query_as("SELECT * FROM attachments WHERE task_id = ? ORDER BY id").bind(task_id).fetch_all(&self.pool).await?)
     }
 
+    /// Removes an attachment of a task (file + row) and logs it in the timeline.
+    pub async fn delete_attachment(&self, task_id: i64, id: i64, author: &str) -> Result<()> {
+        let a = self.attachment(id).await?;
+        if a.task_id != Some(task_id) {
+            bail!("attachment #{id} does not belong to task #{task_id}");
+        }
+        sqlx::query("DELETE FROM attachments WHERE id = ?").bind(id).execute(&self.pool).await?;
+        let _ = tokio::fs::remove_file(self.cfg.files_dir().join(&a.path)).await;
+        let task = self.task(task_id).await?;
+        self.event(Some(task.project_id), Some(task_id), "comment", author, &format!("🗑 {}", a.filename), json!({"deleted_attachment": id})).await?;
+        Ok(())
+    }
+
     pub async fn read_attachment(&self, a: &Attachment) -> Result<Vec<u8>> {
         Ok(tokio::fs::read(self.cfg.files_dir().join(&a.path)).await?)
     }

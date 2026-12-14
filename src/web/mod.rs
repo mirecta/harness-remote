@@ -58,6 +58,8 @@ pub async fn serve(store: Store) -> anyhow::Result<()> {
         .route("/activity", get(activity))
         .route("/t/{id}", get(task_page))
         .route("/t/{id}/comment", post(task_comment))
+        .route("/t/{id}/files", post(task_files))
+        .route("/t/{id}/files/{aid}/delete", post(task_file_delete))
         .route("/t/{id}/status", post(task_status))
         .route("/t/{id}/review", post(task_review))
         .route("/t/{id}/answer", post(task_answer))
@@ -106,6 +108,23 @@ pub async fn serve(store: Store) -> anyhow::Result<()> {
 
 // ------------------------------------------------------------------- static
 
+/// Version of the embedded static files (hash of their content), appended as ?v= to their URLs.
+pub fn asset_version() -> &'static str {
+    static V: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    V.get_or_init(|| {
+        use sha2::{Digest, Sha256};
+        let mut h = Sha256::new();
+        for part in [
+            include_bytes!("../../static/app.css").as_slice(),
+            include_bytes!("../../static/app.js").as_slice(),
+            include_bytes!("../../static/workspace.js").as_slice(),
+        ] {
+            h.update(part);
+        }
+        hex::encode(&h.finalize()[..6])
+    })
+}
+
 async fn static_file(Path(file): Path<String>) -> Response {
     macro_rules! files {
         ($($name:literal => $mime:literal),* $(,)?) => {
@@ -125,7 +144,8 @@ async fn static_file(Path(file): Path<String>) -> Response {
         "vendor/purify.min.js" => "text/javascript",
     );
     match found {
-        Some((mime, data)) => ([(header::CONTENT_TYPE, mime), (header::CACHE_CONTROL, "public, max-age=300")], data).into_response(),
+        // URLs carry ?v=<content hash>, so the browser may keep them for long.
+        Some((mime, data)) => ([(header::CONTENT_TYPE, mime), (header::CACHE_CONTROL, "public, max-age=31536000, immutable")], data).into_response(),
         None => StatusCode::NOT_FOUND.into_response(),
     }
 }
@@ -473,6 +493,22 @@ async fn task_comment(State(app): State<App>, Path(id): Path<i64>, up: Upload) -
     back(format!("/t/{id}#e{ev}"))
 }
 
+/// Images / files added from the "Images" section of the task page (no comment text).
+async fn task_files(State(app): State<App>, Path(id): Path<i64>, up: Upload) -> R {
+    let task = app.store.task(id).await?;
+    if up.files.is_empty() {
+        return back(format!("/t/{id}#images"));
+    }
+    let ev = app.store.event(Some(task.project_id), Some(id), "comment", HUMAN, &t("task.files_added"), json!({})).await?;
+    save_files(&app, id, Some(ev), &up.files, "").await?;
+    back(format!("/t/{id}#images"))
+}
+
+async fn task_file_delete(State(app): State<App>, Path((id, aid)): Path<(i64, i64)>) -> R {
+    app.store.delete_attachment(id, aid, HUMAN).await?;
+    back(format!("/t/{id}#images"))
+}
+
 #[derive(Deserialize)]
 struct StatusForm {
     status: String,
@@ -573,7 +609,7 @@ async fn file(State(app): State<App>, Path(id): Path<i64>) -> R {
     Ok(Response::builder()
         .header(header::CONTENT_TYPE, &a.mime)
         .header(header::CONTENT_DISPOSITION, disp)
-        .header(header::CACHE_CONTROL, "private, max-age=86400")
+        .header(header::CACHE_CONTROL, "private, no-cache")
         .header("X-Content-Type-Options", "nosniff")
         .body(Body::from(data))?)
 }

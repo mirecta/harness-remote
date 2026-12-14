@@ -114,9 +114,9 @@
   </div>
 </div>
 <script>window.I18N = {{ i18n|tojson }};</script>
-<script src="/static/vendor/highlight.min.js"></script>
-<script src="/static/vendor/glsl.min.js"></script>
-<script src="/static/vendor/marked.min.js"></script>
-<script src="/static/vendor/purify.min.js"></script>
-<script src="/static/workspace.js"></script>
+<script src="/static/vendor/highlight.min.js?v={{ asset_v }}"></script>
+<script src="/static/vendor/glsl.min.js?v={{ asset_v }}"></script>
+<script src="/static/vendor/marked.min.js?v={{ asset_v }}"></script>
+<script src="/static/vendor/purify.min.js?v={{ asset_v }}"></script>
+<script src="/static/workspace.js?v={{ asset_v }}"></script>
 {% endblock %}
