@@ -127,6 +127,9 @@ button.danger { color: var(--c-bad); border-color: color-mix(in srgb, var(--c-ba
 button.danger:hover { background: color-mix(in srgb, var(--c-bad) 12%, var(--bg-elev)); border-color: var(--c-bad); }
 button.link { border: 0; background: none; box-shadow: none; color: var(--muted); padding: 0 .25rem; font-weight: 450; }
 button.link:hover { color: var(--text); background: none; }
+.answer { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.answer .opts { display: flex; flex-direction: column; align-items: stretch; gap: 8px; }
+button.opt { white-space: normal; text-align: left; height: auto; min-height: 36px; padding: 8px 14px; line-height: 1.4; max-width: 100%; overflow-wrap: anywhere; }
 button.opt { background: var(--accent-soft); border-color: transparent; color: var(--accent-strong); box-shadow: none; }
 button.opt:hover { border-color: var(--accent); background: var(--accent-soft); }
 summary.btn { list-style: none; }

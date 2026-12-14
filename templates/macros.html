@@ -48,12 +48,18 @@
 {%- endmacro %}
 
 {% macro answer_form(q) -%}
-<form method="post" action="/t/{{ q.task_id }}/answer" class="row">
-  <input type="hidden" name="question_id" value="{{ q.id }}">
-  {% for o in q.options|fromjson %}<button name="answer" value="{{ o }}" class="opt">{{ o }}</button>{% endfor %}
-  <input name="answer" placeholder="{{ t("common.answer_ph") }}" class="grow">
-  <button class="primary">{{ t("common.answer") }}</button>
-</form>
+<div class="answer">
+  {% set opts = q.options|fromjson %}{% if opts %}
+  <form method="post" action="/t/{{ q.task_id }}/answer" class="opts">
+    <input type="hidden" name="question_id" value="{{ q.id }}">
+    {% for o in opts %}{% if o|lower is startingwith("iné") or o|lower is startingwith("ine ") or o|lower is startingwith("jiné") or o|lower is startingwith("other") %}<button type="button" class="opt" onclick="this.closest('.answer').querySelector('input[name=answer]').focus()">{{ o }}</button>{% else %}<button name="choice" value="{{ o }}" class="opt">{{ o }}</button>{% endif %}{% endfor %}
+  </form>{% endif %}
+  <form method="post" action="/t/{{ q.task_id }}/answer" class="row">
+    <input type="hidden" name="question_id" value="{{ q.id }}">
+    <input name="answer" placeholder="{{ t("common.answer_ph") }}" class="grow" required>
+    <button class="primary">{{ t("common.answer") }}</button>
+  </form>
+</div>
 {%- endmacro %}
 
 {% macro sessions_list(sessions) %}

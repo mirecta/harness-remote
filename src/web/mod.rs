@@ -535,7 +535,10 @@ async fn task_review(State(app): State<App>, Path(id): Path<i64>, up: Upload) ->
 #[derive(Deserialize)]
 struct AnswerForm {
     question_id: i64,
+    #[serde(default)]
     answer: String,
+    #[serde(default)]
+    choice: String,
 }
 
 async fn task_answer(State(app): State<App>, Path(id): Path<i64>, Form(f): Form<AnswerForm>) -> R {
@@ -543,8 +546,12 @@ async fn task_answer(State(app): State<App>, Path(id): Path<i64>, Form(f): Form<
     if q.task_id != id {
         return Err(anyhow::anyhow!("question does not belong to this task").into());
     }
-    app.store.answer(f.question_id, &f.answer).await?;
-    app.hub.on_answer(id, &q.question, &f.answer).await;
+    let answer = if f.choice.trim().is_empty() { f.answer.trim() } else { f.choice.trim() };
+    if answer.is_empty() {
+        return back(format!("/t/{id}"));
+    }
+    app.store.answer(f.question_id, answer).await?;
+    app.hub.on_answer(id, &q.question, answer).await;
     back(format!("/t/{id}"))
 }
 
