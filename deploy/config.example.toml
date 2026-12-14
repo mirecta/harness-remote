@@ -1,9 +1,9 @@
-# /etc/harness/config.toml
-data_dir = "/var/lib/harness"
+# /etc/harnessr/config.toml
+data_dir = "/var/lib/harnessr"
 bind = "127.0.0.1:8890"
-base_url = "https://harness.talasek.sk"
+base_url = "https://harnessr.talasek.sk"
 # Ako sa agenti dostanú k binárke (zobrazuje sa im v MCP inštrukciách)
-ssh_command = "ssh server harness"
+ssh_command = "ssh server harnessr"
 lease_minutes = 30
 agent_image_max_px = 1568
 

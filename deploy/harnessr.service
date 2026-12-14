@@ -1,0 +1,13 @@
+[Unit]
+Description=harnessr — shared task board and memory for AI agents
+After=network.target
+
+[Service]
+ExecStart=/usr/local/bin/harnessr serve
+Environment=HARNESSR_CONFIG=/etc/harnessr/config.toml
+Environment=RUST_LOG=info
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

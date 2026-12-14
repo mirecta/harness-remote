@@ -28,7 +28,7 @@ pub struct App {
     tpl: Arc<minijinja::Environment<'static>>,
 }
 
-const COOKIE: &str = "harness_session";
+const COOKIE: &str = "harnessr_session";
 
 pub async fn serve(store: Store) -> anyhow::Result<()> {
     let hub = crate::hub::Hub::new(store.clone());
@@ -168,7 +168,7 @@ pub(crate) fn back(to: impl AsRef<str>) -> R {
 
 // ----------------------------------------------------------------- language
 
-const LANG_COOKIE: &str = "harness_lang";
+const LANG_COOKIE: &str = "harnessr_lang";
 
 fn cookie(headers: &HeaderMap, name: &str) -> Option<String> {
     headers.get_all(header::COOKIE).iter().filter_map(|v| v.to_str().ok()).flat_map(|v| v.split(';')).find_map(|kv| {

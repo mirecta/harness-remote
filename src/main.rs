@@ -21,10 +21,10 @@ use crate::config::Config;
 use crate::store::{NewTask, Store, HUMAN};
 
 #[derive(Parser)]
-#[command(name = "harness", version, about = "Shared task board + memory for AI coding agents across machines")]
+#[command(name = "harnessr", version, about = "Shared task board + memory for AI coding agents across machines")]
 struct Cli {
-    /// Config file (default /etc/harness/config.toml)
-    #[arg(long, global = true, env = "HARNESS_CONFIG")]
+    /// Config file (default /etc/harnessr/config.toml)
+    #[arg(long, global = true, env = "HARNESSR_CONFIG")]
     config: Option<PathBuf>,
     #[command(subcommand)]
     cmd: Cmd,
@@ -43,9 +43,9 @@ enum Cmd {
     /// Attach files to a task.
     ///
     /// Without FILES: reads one file from stdin (server side, used over SSH):
-    ///   ssh server harness upload --task 12 --name shot.png < shot.png
+    ///   ssh server harnessr upload --task 12 --name shot.png < shot.png
     /// With FILES and --remote: client side, streams each file over SSH:
-    ///   harness upload --remote "ssh server harness" --task 12 a.png b.png
+    ///   harnessr upload --remote "ssh server harnessr" --task 12 a.png b.png
     Upload {
         #[arg(long)]
         task: i64,
@@ -56,7 +56,7 @@ enum Cmd {
         caption: String,
         #[arg(long, env = "HARNESS_AGENT")]
         agent: Option<String>,
-        /// Remote harness command for client mode, e.g. "ssh server harness".
+        /// Remote harnessr command for client mode, e.g. "ssh server harnessr".
         #[arg(long, env = "HARNESS_REMOTE")]
         remote: Option<String>,
         files: Vec<PathBuf>,
@@ -78,23 +78,23 @@ enum Cmd {
         #[command(subcommand)]
         cmd: TaskCmd,
     },
-    /// Write `.harness` (project slug) and a harness section in CLAUDE.md into the current directory.
+    /// Write `.harnessr` (project slug) and a harnessr section in CLAUDE.md into the current directory.
     Link {
         slug: String,
-        /// Only write `.harness`, leave CLAUDE.md alone.
+        /// Only write `.harnessr`, leave CLAUDE.md alone.
         #[arg(long)]
         no_claude_md: bool,
     },
-    /// Register the current folder: create the harness project if needed, write .harness + CLAUDE.md,
+    /// Register the current folder: create the harnessr project if needed, write .harnessr + CLAUDE.md,
     /// add the folder to this machine's worker and install the slash commands. Safe to run again.
     #[command(visible_alias = "join")]
     Init {
-        /// Project slug (default: from .harness, else the git remote / folder name)
+        /// Project slug (default: from .harnessr, else the git remote / folder name)
         slug: Option<String>,
         /// Display name for a new project (default: folder name)
         #[arg(long)]
         name: Option<String>,
-        /// How to reach the server (default: `remote` from worker.toml, else "ssh server harness")
+        /// How to reach the server (default: `remote` from worker.toml, else "ssh server harnessr")
         #[arg(long)]
         remote: Option<String>,
         /// Do not touch CLAUDE.md
@@ -208,11 +208,11 @@ async fn main() -> Result<()> {
             return upload_remote(remote, *task, caption, agent.as_deref(), files);
         }
         Cmd::Link { slug, no_claude_md } => {
-            std::fs::write(".harness", format!("{slug}\n"))?;
-            println!("Wrote .harness → {slug}");
+            std::fs::write(".harnessr", format!("{slug}\n"))?;
+            println!("Wrote .harnessr → {slug}");
             if !no_claude_md {
                 let changed = write_claude_md(std::path::Path::new("CLAUDE.md"), slug)?;
-                println!("{} CLAUDE.md (harness section)", if changed { "Updated" } else { "Unchanged" });
+                println!("{} CLAUDE.md (harnessr section)", if changed { "Updated" } else { "Unchanged" });
             }
             return Ok(());
         }
@@ -397,7 +397,7 @@ fn init_project(slug: Option<String>, name: Option<String>, remote: Option<Strin
     let root = root.canonicalize().unwrap_or(root);
     let folder = root.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "project".into());
     let repo_url = git_out(&root, &["remote", "get-url", "origin"]).unwrap_or_default();
-    let existing = std::fs::read_to_string(root.join(".harness")).ok().and_then(|s| s.lines().next().map(|l| l.trim().to_string())).filter(|s| !s.is_empty());
+    let existing = std::fs::read_to_string(root.join(".harnessr")).ok().and_then(|s| s.lines().next().map(|l| l.trim().to_string())).filter(|s| !s.is_empty());
     let guessed = slug.clone().or(existing.clone()).unwrap_or_else(|| {
         let from_remote = repo_key(&repo_url).rsplit('/').next().unwrap_or("").to_string();
         slugify(if from_remote.is_empty() { &folder } else { &from_remote })
@@ -442,12 +442,12 @@ fn init_project(slug: Option<String>, name: Option<String>, remote: Option<Strin
     // 2. files in the repo
     let had = existing.as_deref() == Some(slug.as_str());
     if !had {
-        std::fs::write(root.join(".harness"), format!("{slug}\n"))?;
+        std::fs::write(root.join(".harnessr"), format!("{slug}\n"))?;
     }
-    println!("✓ .harness{}", if had { " (unchanged)" } else { " written" });
+    println!("✓ .harnessr{}", if had { " (unchanged)" } else { " written" });
     if !no_claude_md {
         let changed = write_claude_md(&root.join("CLAUDE.md"), &slug)?;
-        println!("✓ CLAUDE.md harness section{}", if changed { " written" } else { " (unchanged)" });
+        println!("✓ CLAUDE.md harnessr section{}", if changed { " written" } else { " (unchanged)" });
     }
 
     // 3. this machine's worker
@@ -469,39 +469,42 @@ fn init_project(slug: Option<String>, name: Option<String>, remote: Option<Strin
 
     // 5. Zed MCP configured?
     let zed = std::fs::read_to_string(home.join(".config/zed/settings.json")).unwrap_or_default();
-    if !zed.contains("\"harness\"") {
+    let compact: String = zed.chars().filter(|c| !c.is_whitespace()).collect();
+    if !compact.contains("\"harnessr\",\"mcp\"") {
         println!(
-            "! Zed has no harness MCP server yet — add to ~/.config/zed/settings.json:\n  \"context_servers\": {{ \"harness\": {{ \"command\": \"ssh\", \"args\": [\"server\", \"harness\", \"mcp\", \"--agent\", \"{}\"] }} }}",
+            "! Zed has no harnessr MCP server yet — add to ~/.config/zed/settings.json:\n  \"context_servers\": {{ \"harnessr\": {{ \"command\": \"ssh\", \"args\": [\"server\", \"harnessr\", \"mcp\", \"--agent\", \"{}\"] }} }}",
             hostname()
         );
     }
     if !had || !no_claude_md {
-        if let Some(st) = git_out(&root, &["status", "--porcelain", "--", ".harness", "CLAUDE.md"]) {
-            println!("\nCommit so other machines know the project too:\n  git add .harness CLAUDE.md && git commit -m \"Link harness project\"\n({})", st.replace('\n', ", "));
+        if let Some(st) = git_out(&root, &["status", "--porcelain", "--", ".harnessr", "CLAUDE.md"]) {
+            println!("\nCommit so other machines know the project too:\n  git add .harnessr CLAUDE.md && git commit -m \"Link harnessr project\"\n({})", st.replace('\n', ", "));
         }
     }
     Ok(())
 }
 
-/// Marker that identifies command files written by harness (others are never overwritten).
-const CMD_MARKER: &str = "<!-- harness-command -->";
-const CMD_PROJECT: &str = "The harness project slug is in `.harness` at the repo root (if missing, find it with list_projects by the repo name).";
+/// Marker that identifies command files written by harnessr (others are never overwritten).
+const CMD_MARKER: &str = "<!-- harnessr-command -->";
+/// Marker of command files written before the rename to harnessr.
+const LEGACY_CMD_MARKER: &str = "<!-- harness-command -->";
+const CMD_PROJECT: &str = "The harnessr project slug is in `.harnessr` at the repo root (if missing, find it with list_projects by the repo name).";
 
 const COMMANDS: &[(&str, &str, &str, &str)] = &[
-    ("hssr-join", "Harness: pripoj tento priečinok k projektu (alebo ho založ)", "[slug] [--name \\\"Meno\\\"]",
-     "Run `harnessr init $ARGUMENTS` in the repository root with the Bash tool (it is installed in ~/.local/bin). It joins this folder to the harness project — creating the project on the server if it does not exist — writes `.harness` and the CLAUDE.md section, and registers the folder with this machine's worker. Show me its output. If it reports new or changed `.harness` / `CLAUDE.md`, ask me whether to commit them. Then call get_context for the project and give me a two-line summary."),
-    ("hssr-next", "Harness: zober ďalší task z poradia a pracuj na ňom", "",
-     "If you have not done so in this session, call get_context first. Then claim_next (top of the To do column), read the task with get_task and look at its image attachments with view_attachment. Work on it following the harness workflow: post_progress at meaningful steps, check acceptance criteria, link_commit, screenshots uploaded for UI work, and finish_task at the end. If nothing is available, tell me what is in review or blocked.\n\nExtra instructions from me (may be empty): $ARGUMENTS"),
-    ("hssr-task", "Harness: pracuj na konkrétnom tasku (/hssr-task 12)", "<číslo tasku> [poznámka]",
-     "Arguments: $ARGUMENTS\nThe first argument is the task number (ignore a leading #); the rest are extra instructions. Call get_context if you have not yet, then claim_task, read it with get_task, view its image attachments, and work on it following the harness workflow until finish_task."),
-    ("hssr-done", "Harness: dokonči aktuálny task (súhrn, screenshoty, finish)", "[poznámka]",
-     "Finish the harness task you are working on: make sure the acceptance criteria are checked (or explain why not), link_commit any commits, for UI/graphics work take and upload screenshots of the result, then finish_task with a summary of what changed and how to verify it.\n\nExtra notes from me (may be empty): $ARGUMENTS"),
-    ("hssr-board", "Harness: stav projektu (rozrobené, review, otázky)", "",
+    ("hssr-join", "harnessr: pripoj tento priečinok k projektu (alebo ho založ)", "[slug] [--name \\\"Meno\\\"]",
+     "Run `harnessr init $ARGUMENTS` in the repository root with the Bash tool (it is installed in ~/.local/bin). It joins this folder to the harnessr project — creating the project on the server if it does not exist — writes `.harnessr` and the CLAUDE.md section, and registers the folder with this machine's worker. Show me its output. If it reports new or changed `.harnessr` / `CLAUDE.md`, ask me whether to commit them. Then call get_context for the project and give me a two-line summary."),
+    ("hssr-next", "harnessr: zober ďalší task z poradia a pracuj na ňom", "",
+     "If you have not done so in this session, call get_context first. Then claim_next (top of the To do column), read the task with get_task and look at its image attachments with view_attachment. Work on it following the harnessr workflow: post_progress at meaningful steps, check acceptance criteria, link_commit, screenshots uploaded for UI work, and finish_task at the end. If nothing is available, tell me what is in review or blocked.\n\nExtra instructions from me (may be empty): $ARGUMENTS"),
+    ("hssr-task", "harnessr: pracuj na konkrétnom tasku (/hssr-task 12)", "<číslo tasku> [poznámka]",
+     "Arguments: $ARGUMENTS\nThe first argument is the task number (ignore a leading #); the rest are extra instructions. Call get_context if you have not yet, then claim_task, read it with get_task, view its image attachments, and work on it following the harnessr workflow until finish_task."),
+    ("hssr-done", "harnessr: dokonči aktuálny task (súhrn, screenshoty, finish)", "[poznámka]",
+     "Finish the harnessr task you are working on: make sure the acceptance criteria are checked (or explain why not), link_commit any commits, for UI/graphics work take and upload screenshots of the result, then finish_task with a summary of what changed and how to verify it.\n\nExtra notes from me (may be empty): $ARGUMENTS"),
+    ("hssr-board", "harnessr: stav projektu (rozrobené, review, otázky)", "",
      "Call get_context and give me a short summary in my language: what is in progress (and on which machine), what waits for my review, what is blocked, open questions for me, the next tasks in the To do order, and the last handoff. Do not change anything."),
-    ("hssr-handoff", "Harness: končím na tomto PC – zapíš stav a odovzdaj", "[poznámka]",
-     "I am leaving this machine. For every harness task you claimed: post_progress with the current state, link_commit for commits you made, and release_task if it is not finished. Then write_handoff (what was done, what is left, where to continue, uncommitted changes). Record lasting decisions with add_memory.\n\nExtra notes from me (may be empty): $ARGUMENTS"),
-    ("hssr-note", "Harness: zapíš rozhodnutie / konvenciu do zdieľanej pamäte", "<text>",
-     "Store this in the harness shared memory with add_memory. search_memory first; if it replaces an older entry use supersedes; choose a fitting kind (decision, convention, gotcha, ...). Text: $ARGUMENTS"),
+    ("hssr-handoff", "harnessr: končím na tomto PC – zapíš stav a odovzdaj", "[poznámka]",
+     "I am leaving this machine. For every harnessr task you claimed: post_progress with the current state, link_commit for commits you made, and release_task if it is not finished. Then write_handoff (what was done, what is left, where to continue, uncommitted changes). Record lasting decisions with add_memory.\n\nExtra notes from me (may be empty): $ARGUMENTS"),
+    ("hssr-note", "harnessr: zapíš rozhodnutie / konvenciu do zdieľanej pamäte", "<text>",
+     "Store this in the harnessr shared memory with add_memory. search_memory first; if it replaces an older entry use supersedes; choose a fitting kind (decision, convention, gotcha, ...). Text: $ARGUMENTS"),
 ];
 
 fn install_commands(dir: &std::path::Path) -> Result<()> {
@@ -509,7 +512,7 @@ fn install_commands(dir: &std::path::Path) -> Result<()> {
     // Older versions used unprefixed names (/next, /join, ...): remove those, but only our own files.
     for old in ["join", "next", "task", "done", "board", "handoff", "note"] {
         let path = dir.join(format!("{old}.md"));
-        if std::fs::read_to_string(&path).is_ok_and(|t| t.contains(CMD_MARKER)) {
+        if std::fs::read_to_string(&path).is_ok_and(|t| t.contains(CMD_MARKER) || t.contains(LEGACY_CMD_MARKER)) {
             std::fs::remove_file(&path)?;
             println!("removed old /{old}");
         }
@@ -517,8 +520,8 @@ fn install_commands(dir: &std::path::Path) -> Result<()> {
     for (name, desc, hint, body) in COMMANDS {
         let path = dir.join(format!("{name}.md"));
         if let Ok(old) = std::fs::read_to_string(&path) {
-            if !old.contains(CMD_MARKER) {
-                println!("skipped /{name}: {} exists and is not from harness", path.display());
+            if !old.contains(CMD_MARKER) && !old.contains(LEGACY_CMD_MARKER) {
+                println!("skipped /{name}: {} exists and is not from harnessr", path.display());
                 continue;
             }
         }
@@ -530,22 +533,22 @@ fn install_commands(dir: &std::path::Path) -> Result<()> {
     Ok(())
 }
 
-const CLAUDE_MD_START: &str = "<!-- harness:start -->";
-const CLAUDE_MD_END: &str = "<!-- harness:end -->";
+const CLAUDE_MD_START: &str = "<!-- harnessr:start -->";
+const CLAUDE_MD_END: &str = "<!-- harnessr:end -->";
 
-/// Inserts or replaces the marked harness section in CLAUDE.md. Returns whether the file changed.
+/// Inserts or replaces the marked harnessr section in CLAUDE.md. Returns whether the file changed.
 fn write_claude_md(path: &std::path::Path, slug: &str) -> Result<bool> {
     let section = format!(
         r#"{CLAUDE_MD_START}
-## Harness (shared tasks and memory)
+## harnessr (shared tasks and memory)
 
-This repo is harness project `{slug}` (see `.harness`). Tasks, progress, decisions and memory live in the
-`harness` MCP server and are shared by all machines and agents — use it, not local notes.
+This repo is harnessr project `{slug}` (see `.harnessr`). Tasks, progress, decisions and memory live in the
+`harnessr` MCP server and are shared by all machines and agents — use it, not local notes.
 
 - Start of a session: `get_context("{slug}")`; follow its memory and the last handoff.
 - "zober si ďalší task" → `claim_next`; "pracuj na #12" → `claim_task`. Work only on claimed tasks.
 - While working: `post_progress`, check acceptance criteria, `link_commit`. UI/graphics work: upload screenshots
-  (`ssh server harness upload --task <id> --name shot.png < shot.png`) before `finish_task`.
+  (`ssh server harnessr upload --task <id> --name shot.png < shot.png`) before `finish_task`.
 - Unsure about a product/design decision → `ask_question`, don't guess. Lasting decisions → `add_memory`.
 - Leaving → `write_handoff`. Don't reorder the To do column unless asked.
 - Human shortcuts: `/hssr-next`, `/hssr-task 12`, `/hssr-done`, `/hssr-board`, `/hssr-handoff`, `/hssr-note …`, `/hssr-join`.
@@ -597,7 +600,7 @@ pub fn shell_quote(s: &str) -> String {
     }
 }
 
-/// Builds a command from a remote prefix like "ssh server harness" plus arguments.
+/// Builds a command from a remote prefix like "ssh server harnessr" plus arguments.
 /// Arguments after the ssh host are shell-quoted, because ssh joins them into a remote command line.
 pub fn remote_command(remote: &str, args: &[String]) -> std::process::Command {
     let parts: Vec<&str> = remote.split_whitespace().collect();

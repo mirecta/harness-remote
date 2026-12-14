@@ -192,7 +192,7 @@ pub async fn ws_raw(State(app): State<App>, Path((worker, slug)): Path<(String, 
     Ok(Response::builder()
         .header(header::CONTENT_TYPE, mime)
         .header(header::CONTENT_DISPOSITION, format!("inline; filename=\"{name}\""))
-        .header("X-Harness-Binary", if binary { "1" } else { "0" })
+        .header("X-Harnessr-Binary", if binary { "1" } else { "0" })
         .header("X-Content-Type-Options", "nosniff")
         .header("Content-Security-Policy", "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'")
         .header(header::CACHE_CONTROL, "no-store")

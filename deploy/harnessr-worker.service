@@ -2,7 +2,7 @@
 #   install: deploy/install-worker.sh   (or copy to ~/.config/systemd/user/ and `systemctl --user enable --now harnessr-worker`)
 #   logs:    journalctl --user -u harnessr-worker -f
 [Unit]
-Description=harnessr worker (Claude Code sessions, files and git for the harness web UI)
+Description=harnessr worker (Claude Code sessions, files and git for the harnessr web UI)
 After=network-online.target
 
 [Service]

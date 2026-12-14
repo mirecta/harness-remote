@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% import "macros.html" as m %}
-{% block title %}{% if session %}{{ session.title }}{% else %}{{ project.name }} · {{ t("ws.files") }}{% endif %} · Harness{% endblock %}
+{% block title %}{% if session %}{{ session.title }}{% else %}{{ project.name }} · {{ t("ws.files") }}{% endif %} · harnessr{% endblock %}
 {% block main_class %}ws-main{% endblock %}
 {% block content %}
 <div class="ws" data-ws data-worker="{{ worker or '' }}" data-project="{{ project.slug }}" data-root="{{ root }}"

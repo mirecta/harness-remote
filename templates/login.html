@@ -1,13 +1,13 @@
 <!doctype html>
 <html lang="{{ lang() }}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{{ t("login.title") }} · Harness</title>
+<title>{{ t("login.title") }} · harnessr</title>
 <script>try{var t=localStorage.getItem("theme");if(t)document.documentElement.dataset.theme=t}catch(e){}</script>
 <link rel="stylesheet" href="/static/app.css"></head>
 <body class="login-page">
 <div class="login-card">
-  <div class="logo"><span class="mark"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="3" fill="currentColor"/><ellipse cx="12" cy="12" rx="10" ry="4.2" transform="rotate(-30 12 12)"/></svg></span>harness</div>
+  <div class="logo"><span class="mark"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="3" fill="currentColor"/><ellipse cx="12" cy="12" rx="10" ry="4.2" transform="rotate(-30 12 12)"/></svg></span>harnessr</div>
   {% if not has_password %}
-    <p class="error">{{ t("login.no_password") }}<br><code>harness set-password</code></p>
+    <p class="error">{{ t("login.no_password") }}<br><code>harnessr set-password</code></p>
   {% else %}
   <form method="post" action="/login" class="stack">
     <input type="hidden" name="next" value="{{ next }}">

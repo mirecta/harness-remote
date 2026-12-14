@@ -202,7 +202,7 @@
     try {
       const r = await fetch(url);
       if (!r.ok) throw new Error(await errorText(r));
-      if (r.headers.get("X-Harness-Binary") === "1") { body.append(h("p", { class: "muted center" }, T("ws.binary"))); return; }
+      if (r.headers.get("X-Harnessr-Binary") === "1") { body.append(h("p", { class: "muted center" }, T("ws.binary"))); return; }
       const text = await r.text();
       if (ext === "svg") {
         body.append(h("div", { class: "imgview" }, h("img", { src: "data:image/svg+xml;charset=utf-8," + encodeURIComponent(text) })));

@@ -22,7 +22,7 @@ use crate::hostname;
 #[derive(clap::Args, Clone, Debug)]
 pub struct WorkerArgs {
     /// Config file (default ~/.config/harnessr/worker.toml).
-    // Own id: `config` would collide with the global --config / $HARNESS_CONFIG (the server config).
+    // Own id: `config` would collide with the global --config / $HARNESSR_CONFIG (the server config).
     #[arg(long = "worker-config", id = "worker_config")]
     config: Option<PathBuf>,
     /// Print an example config and exit.
@@ -71,7 +71,7 @@ struct Config {
 
 const EXAMPLE: &str = r#"# ~/.config/harnessr/worker.toml
 # name = "mirotower"                 # default: hostname
-# remote = "ssh server harness"      # how to reach the harness server
+# remote = "ssh server harnessr"      # how to reach the harnessr server
 # acp = ["npx", "-y", "@zed-industries/claude-agent-acp"]   # default: Zed's installed adapter if present
 # worktrees = "~/harnessr-worktrees"  # git worktrees for task branches
 # model = "default"                  # default model for new sessions (default, opus, sonnet, haiku, fable, …)
@@ -168,13 +168,13 @@ fn load_projects(cfg_path: &Path) -> Result<HashMap<String, Project>> {
     Ok(all)
 }
 
-/// Remote command (e.g. "ssh server harness") from worker.toml, for `harnessr init`.
+/// Remote command (e.g. "ssh server harnessr") from worker.toml, for `harnessr init`.
 pub fn remote_from_config() -> String {
     std::fs::read_to_string(config_dir().join("worker.toml"))
         .ok()
         .and_then(|t| toml::from_str::<FileConfig>(&t).ok())
         .and_then(|f| f.remote)
-        .unwrap_or_else(|| "ssh server harness".into())
+        .unwrap_or_else(|| "ssh server harnessr".into())
 }
 
 /// Adds or updates `slug = "path"` in the registry. Returns false if it was already there.
@@ -210,7 +210,7 @@ fn load_config(path: &Path) -> Result<Config> {
     let f: FileConfig = toml::from_str(&text).with_context(|| format!("invalid {}", path.display()))?;
     Ok(Config {
         name: f.name.unwrap_or_else(hostname),
-        remote: f.remote.unwrap_or_else(|| "ssh server harness".into()),
+        remote: f.remote.unwrap_or_else(|| "ssh server harnessr".into()),
         acp: f.acp.filter(|a| !a.is_empty()).unwrap_or_else(default_acp),
         worktrees: expand(&f.worktrees.unwrap_or_else(|| "~/harnessr-worktrees".into())),
         model: f.model.filter(|m| !m.is_empty()).unwrap_or_else(|| "default".into()),
@@ -343,7 +343,7 @@ async fn connect(state: &Arc<State>, out_rx: &Arc<tokio::sync::Mutex<mpsc::Unbou
     writer.abort();
     let _ = child.kill().await;
     if !connected {
-        bail!("server closed the link (is `harness` installed on the server and reachable with `{}`?)", state.cfg.remote);
+        bail!("server closed the link (is `harnessr` installed on the server and reachable with `{}`?)", state.cfg.remote);
     }
     res
 }
@@ -646,14 +646,14 @@ async fn start_inner(st: &Arc<State>, sid: &str, slug: &str, proj: &Project, p: 
     acp.request(
         "initialize",
         json!({"protocolVersion": 1, "clientCapabilities": {"fs": {"readTextFile": false, "writeTextFile": false}, "terminal": false},
-               "clientInfo": {"name": "harness", "version": env!("CARGO_PKG_VERSION")}}),
+               "clientInfo": {"name": "harnessr", "version": env!("CARGO_PKG_VERSION")}}),
     )
     .await?;
     let parts: Vec<String> = st.cfg.remote.split_whitespace().map(String::from).collect();
     let mut mcp_args: Vec<String> = parts[1..].to_vec();
     mcp_args.extend(["mcp".into(), "--agent".into(), st.cfg.name.clone()]);
     let new = acp
-        .request("session/new", json!({"cwd": cwd, "mcpServers": [{"name": "harness", "command": parts[0], "args": mcp_args, "env": []}]}))
+        .request("session/new", json!({"cwd": cwd, "mcpServers": [{"name": "harnessr", "command": parts[0], "args": mcp_args, "env": []}]}))
         .await?;
     let acp_id = new["sessionId"].as_str().ok_or_else(|| anyhow!("agent returned no sessionId"))?.to_string();
     let modes = new["modes"].clone();

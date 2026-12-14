@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% import "macros.html" as m %}
-{% block title %}{% if project %}{{ t("mem.title_project", name=project.name) }}{% else %}{{ t("mem.title_global") }}{% endif %} · Harness{% endblock %}
+{% block title %}{% if project %}{{ t("mem.title_project", name=project.name) }}{% else %}{{ t("mem.title_global") }}{% endif %} · harnessr{% endblock %}
 {% block content %}
 {% if project %}<div class="crumbs small"><a href="/p/{{ project.slug }}">← {{ project.name }}</a></div>{% endif %}
 <div class="row between head">

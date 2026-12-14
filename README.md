@@ -1,4 +1,4 @@
-# 🛰 harness
+# 🛰 harnessr
 
 Zdieľaná tabuľa taskov a pamäť pre AI agentov (Claude v Zede, Claude Code) naprieč všetkými PC.
 
@@ -17,10 +17,10 @@ Zdieľaná tabuľa taskov a pamäť pre AI agentov (Claude v Zede, Claude Code) 
 ## Architektúra
 
 ```
-Zed / Claude Code ──stdio──► ssh server harness mcp --agent <pc>   (MCP, auth = SSH kľúče)
-shell agenta ─────────────► ssh server harness upload …            (obrázky)
-prehliadač ──HTTPS──► nginx ──► harness serve (127.0.0.1:8890)     (web UI, heslo)
-                                  └── /var/lib/harness/{harness.db, files/}
+Zed / Claude Code ──stdio──► ssh server harnessr mcp --agent <pc>   (MCP, auth = SSH kľúče)
+shell agenta ─────────────► ssh server harnessr upload …            (obrázky)
+prehliadač ──HTTPS──► nginx ──► harnessr serve (127.0.0.1:8890)     (web UI, heslo)
+                                  └── /var/lib/harnessr/{harnessr.db, files/}
 ```
 
 Je to jedna Rust binárka. MCP proces a web server zdieľajú tú istú SQLite databázu (WAL).
@@ -30,10 +30,10 @@ Je to jedna Rust binárka. MCP proces a web server zdieľajú tú istú SQLite d
 ```bash
 deploy/build.sh            # release build v Dockeri (glibc 2.36 → beží aj na starších systémoch)
 deploy/install.sh server   # binárka, systemd, nginx, config
-ssh server harness set-password
+ssh server harnessr set-password
 ```
 
-Konfigurácia je v `/etc/harness/config.toml` (pozri `deploy/config.example.toml`), notifikácie v sekcii `[notify]`.
+Konfigurácia je v `/etc/harnessr/config.toml` (pozri `deploy/config.example.toml`), notifikácie v sekcii `[notify]`.
 
 ## Pripojenie agenta (každé PC)
 
@@ -41,28 +41,28 @@ Zed, `~/.config/zed/settings.json`:
 
 ```json
 "context_servers": {
-  "harness": { "command": "ssh", "args": ["server", "harness", "mcp", "--agent", "nazov-pc"] }
+  "harnessr": { "command": "ssh", "args": ["server", "harnessr", "mcp", "--agent", "nazov-pc"] }
 }
 ```
 
 Claude Code v termináli:
 
 ```bash
-claude mcp add --scope user harness -- ssh server harness mcp --agent nazov-pc
+claude mcp add --scope user harnessr -- ssh server harnessr mcp --agent nazov-pc
 ```
 
-Do koreňa repa daj súbor `.harness` so slugom projektu (`harnessr link <slug>` alebo `echo slug > .harness`).
+Do koreňa repa daj súbor `.harnessr` so slugom projektu (`harnessr link <slug>` alebo `echo slug > .harnessr`).
 Agent dostane pracovný postup v MCP inštrukciách automaticky: na začiatku `get_context`, potom `claim_task`, `post_progress`, `finish_task` a na konci `write_handoff`.
 
 ## Nahrávanie obrázkov
 
 ```bash
 # agent (nič netreba inštalovať lokálne):
-ssh server harness upload --task 12 --name shot.png --caption "nový login" < shot.png
-# viac súborov naraz, keď je harness nainštalovaný aj lokálne:
-harness upload --remote "ssh server harness" --task 12 a.png b.png
+ssh server harnessr upload --task 12 --name shot.png --caption "nový login" < shot.png
+# viac súborov naraz, keď je harnessr nainštalovaný aj lokálne:
+harnessr upload --remote "ssh server harnessr" --task 12 a.png b.png
 # cez HTTPS s API tokenom (Nastavenia → API tokeny):
-curl -H "Authorization: Bearer hrn_…" -F file=@shot.png https://harness.talasek.sk/api/tasks/12/attachments
+curl -H "Authorization: Bearer hrn_…" -F file=@shot.png https://harnessr.talasek.sk/api/tasks/12/attachments
 ```
 
 ## Pripojenie projektu: `harnessr init`
@@ -78,19 +78,19 @@ harnessr join eshop --name "E-shop 2027"   # meno sa použije len pri založení
 ```
 
 Zistí, čo sa dá:
-- **slug** z `.harness`, inak z názvu repa v `git remote origin`, inak z názvu priečinka;
+- **slug** z `.harnessr`, inak z názvu repa v `git remote origin`, inak z názvu priečinka;
 - projekt na serveri nájde podľa slugu **alebo podľa repo URL** (`git@…` aj `https://…`), a ak neexistuje, **založí ho**
   (meno = priečinok, Repo URL = origin);
-- zapíše `.harness` a sekciu v `CLAUDE.md` (commitni ich, nech to vedia aj ostatné PC);
+- zapíše `.harnessr` a sekciu v `CLAUDE.md` (commitni ich, nech to vedia aj ostatné PC);
 - zaregistruje priečinok vo workeri tohto PC (`~/.config/harnessr/projects.toml`, spravuje sa sám) — bežiaci
   worker si ho načíta do pár sekúnd, bez reštartu;
-- nainštaluje `/hssr-next`, `/hssr-task`, … a upozorní, ak v Zede chýba harness MCP.
+- nainštaluje `/hssr-next`, `/hssr-task`, … a upozorní, ak v Zede chýba harnessr MCP.
 
 Opakované spustenie nič nepokazí. Na ďalšom PC stačí repo naklonovať a v ňom tiež spustiť `harnessr init`.
 
 ## Worker na PC: Claude Code z webu, súbory a git
 
-`harnessr worker` beží na PC, kde máš repozitáre. Cez `ssh server harness worker-link` sa pripojí na server
+`harnessr worker` beží na PC, kde máš repozitáre. Cez `ssh server harnessr worker-link` sa pripojí na server
 a web potom vie:
 
 - **spustiť Claude Code** na tasku alebo projekte (tlačidlo *▶ Spustiť agenta*), s chatom, živými diffmi,
@@ -112,7 +112,7 @@ Voliteľný `~/.config/harnessr/worker.toml` (všetko má rozumné predvolené h
 
 ```toml
 # name = "mirotower"        # predvolene hostname
-# remote = "ssh server harness"
+# remote = "ssh server harnessr"
 # model = "default"         # predvolený model novej session (default, opus, sonnet, haiku, fable)
 [projects]                  # ručné záznamy / prepínač auto; prebíjajú projects.toml
 shop = { path = "~/git/eshop", auto = true }   # auto: ⚡ tasky spúšťa sám (acceptEdits, worktree)
@@ -122,8 +122,8 @@ Kým je online worker s `auto = true`, `claim_next` v Zede ⚡ tasky preskakuje 
 
 ## CLAUDE.md a slash príkazy
 
-`harnessr init` (alebo len `harnessr link <slug>`) zapíše `.harness` a do `CLAUDE.md` krátku sekciu medzi
-`<!-- harness:start -->` a `<!-- harness:end -->` (opakované spustenie ju len aktualizuje, zvyšok súboru nemení).
+`harnessr init` (alebo len `harnessr link <slug>`) zapíše `.harnessr` a do `CLAUDE.md` krátku sekciu medzi
+`<!-- harnessr:start -->` a `<!-- harnessr:end -->` (opakované spustenie ju len aktualizuje, zvyšok súboru nemení).
 Commitni ju, nech platí na každom PC. Podrobný postup dostane agent aj tak z inštrukcií MCP servera.
 
 Slash príkazy pre Claude Code aj Zed nainštaluje `harnessr commands` do `~/.claude/commands`
@@ -139,7 +139,7 @@ Slash príkazy pre Claude Code aj Zed nainštaluje `harnessr commands` do `~/.cl
 | `/hssr-handoff` | končíš na PC: progres, uvoľnenie taskov, odovzdanie |
 | `/hssr-note …` | zapíše rozhodnutie alebo konvenciu do zdieľanej pamäte |
 
-To isté je dostupné aj ako MCP prompts (`/mcp:harness:next` v Zede). Funguje aj obyčajná reč:
+To isté je dostupné aj ako MCP prompts (`/mcp:harnessr:next` v Zede). Funguje aj obyčajná reč:
 „zober si ďalší task“, „pracuj na #12“, „čo je rozrobené?“, „končím“.
 
 ## MCP nástroje
@@ -157,5 +157,5 @@ To isté je dostupné aj ako MCP prompts (`/mcp:harness:next` v Zede). Funguje a
 ## Vývoj
 
 ```bash
-HARNESS_CONFIG=/tmp/hz/config.toml cargo run -- serve
+HARNESSR_CONFIG=/tmp/hz/config.toml cargo run -- serve
 ```

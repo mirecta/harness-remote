@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% block title %}{{ t("nav.settings") }} · Harness{% endblock %}
+{% block title %}{{ t("nav.settings") }} · harnessr{% endblock %}
 {% block main_class %}settings{% endblock %}
 {% block content %}
 <h1>{{ t("set.title") }}</h1>
@@ -13,14 +13,14 @@
   <h2>{{ t("set.connect") }}</h2>
   <p>{{ t("set.zed_hint") }}</p>
 <pre>"context_servers": {
-  "harness": {
+  "harnessr": {
     "command": "ssh",
-    "args": ["server", "harness", "mcp", "--agent", "PC-NAME"]
+    "args": ["server", "harnessr", "mcp", "--agent", "PC-NAME"]
   }
 }</pre>
   <p>{{ t("set.cc_hint") }}</p>
-  <pre>claude mcp add --scope user harness -- ssh server harness mcp --agent PC-NAME</pre>
-  <p>{{ t("set.harness_file") }}</p>
+  <pre>claude mcp add --scope user harnessr -- ssh server harnessr mcp --agent PC-NAME</pre>
+  <p>{{ t("set.harnessr_file") }}</p>
   <p>{{ t("set.upload_hint") }}</p>
   <pre>{{ ssh }} upload --task 12 --name shot.png --caption "…" &lt; shot.png</pre>
 </section>

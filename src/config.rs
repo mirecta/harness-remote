@@ -3,11 +3,11 @@ use std::path::PathBuf;
 use serde::Deserialize;
 
 /// Configuration shared by every subcommand (server, MCP over SSH, CLI).
-/// Read from `$HARNESS_CONFIG` or `/etc/harness/config.toml`; every field has a default.
+/// Read from `$HARNESSR_CONFIG` or `/etc/harnessr/config.toml`; every field has a default.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
 pub struct Config {
-    /// Directory holding `harness.db` and uploaded files.
+    /// Directory holding `harnessr.db` and uploaded files.
     pub data_dir: PathBuf,
     /// Address the web server binds to (behind nginx).
     pub bind: String,
@@ -35,12 +35,12 @@ pub struct NotifyConfig {
 impl Default for Config {
     fn default() -> Self {
         Self {
-            data_dir: PathBuf::from("/var/lib/harness"),
+            data_dir: PathBuf::from("/var/lib/harnessr"),
             bind: "127.0.0.1:8890".into(),
             base_url: "http://localhost:8890".into(),
             lease_minutes: 30,
             agent_image_max_px: 1568,
-            ssh_command: "ssh server harness".into(),
+            ssh_command: "ssh server harnessr".into(),
             notify: NotifyConfig::default(),
         }
     }
@@ -49,7 +49,7 @@ impl Default for Config {
 impl Config {
     pub fn load(path: Option<PathBuf>) -> anyhow::Result<Self> {
         let explicit = path.is_some();
-        let path = path.unwrap_or_else(|| PathBuf::from("/etc/harness/config.toml"));
+        let path = path.unwrap_or_else(|| PathBuf::from("/etc/harnessr/config.toml"));
         let mut cfg = match std::fs::read_to_string(&path) {
             Ok(text) => toml::from_str(&text)
                 .map_err(|e| anyhow::anyhow!("invalid config {}: {e}", path.display()))?,
@@ -67,7 +67,7 @@ impl Config {
     }
 
     pub fn db_path(&self) -> PathBuf {
-        self.data_dir.join("harness.db")
+        self.data_dir.join("harnessr.db")
     }
 
     pub fn files_dir(&self) -> PathBuf {

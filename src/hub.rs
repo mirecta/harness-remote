@@ -1,5 +1,5 @@
 //! Server side of the worker link: tracks connected workers (over a unix socket that
-//! `ssh server harness worker-link` pipes into), forwards requests to them and fans
+//! `ssh server harnessr worker-link` pipes into), forwards requests to them and fans
 //! agent session events out to browsers.
 
 use std::collections::HashMap;
@@ -430,9 +430,9 @@ fn auto_prompt(task: &Task, slug: &str) -> String {
     )
 }
 
-/// `harness worker-link`: pipes stdin/stdout to the server's worker socket (run over SSH).
+/// `harnessr worker-link`: pipes stdin/stdout to the server's worker socket (run over SSH).
 pub async fn link(socket: &Path) -> Result<()> {
-    let stream = UnixStream::connect(socket).await.map_err(|e| anyhow!("cannot reach harness server at {}: {e}", socket.display()))?;
+    let stream = UnixStream::connect(socket).await.map_err(|e| anyhow!("cannot reach harnessr server at {}: {e}", socket.display()))?;
     let (mut rd, mut wr) = stream.into_split();
     let mut stdin = tokio::io::stdin();
     let mut stdout = tokio::io::stdout();

@@ -1,5 +1,5 @@
 //! MCP server over stdio (newline-delimited JSON-RPC 2.0).
-//! Agents start it through SSH: `ssh server harness mcp --agent <machine>`.
+//! Agents start it through SSH: `ssh server harnessr mcp --agent <machine>`.
 
 use anyhow::{anyhow, bail, Result};
 use base64::Engine;
@@ -84,7 +84,7 @@ impl Server {
         json!({
             "protocolVersion": version,
             "capabilities": {"tools": {"listChanged": false}, "prompts": {"listChanged": false}},
-            "serverInfo": {"name": "harness", "version": env!("CARGO_PKG_VERSION")},
+            "serverInfo": {"name": "harnessr", "version": env!("CARGO_PKG_VERSION")},
             "instructions": instructions(&self.store.cfg.ssh_command, &self.agent),
         })
     }
@@ -456,9 +456,9 @@ fn tools() -> Vec<Value> {
 
 fn instructions(ssh: &str, agent: &str) -> String {
     format!(
-        r#"Harness = shared task board + memory across all of the user's machines. You are agent "{agent}".
+        r#"harnessr = shared task board + memory across all of the user's machines. You are agent "{agent}".
 
-Project: the slug is in the file `.harness` at the repo root (first line). If missing, call list_projects and match the repo directory name; if nothing matches, ask the user before create_project.
+Project: the slug is in the file `.harnessr` at the repo root (first line). If missing, call list_projects and match the repo directory name; if nothing matches, ask the user before create_project.
 
 Workflow:
 1. At the start of a session call get_context(project). Follow its memory (decisions, conventions, gotchas) and read the last handoff and recent human feedback.
@@ -496,21 +496,21 @@ fn prompts() -> Value {
 fn prompt_get(params: &Value) -> Result<Value, Value> {
     let name = params.get("name").and_then(Value::as_str).unwrap_or("");
     let arg = |k: &str| params.get("arguments").and_then(|a| a.get(k)).and_then(Value::as_str).unwrap_or("").trim().trim_start_matches('#').to_string();
-    const PROJECT: &str = "The project slug is in `.harness` at the repo root.";
+    const PROJECT: &str = "The project slug is in `.harnessr` at the repo root.";
     let (desc, text) = match name {
-        "next" => ("Take the next task", format!("{PROJECT} If you have not done so in this session, call get_context first. Then call claim_next, read the task with get_task and look at its image attachments with view_attachment. Work on it following the harness workflow (post_progress, acceptance criteria, screenshots for UI work) and finish with finish_task. If nothing is available, tell me what is in review or blocked.")),
+        "next" => ("Take the next task", format!("{PROJECT} If you have not done so in this session, call get_context first. Then call claim_next, read the task with get_task and look at its image attachments with view_attachment. Work on it following the harnessr workflow (post_progress, acceptance criteria, screenshots for UI work) and finish with finish_task. If nothing is available, tell me what is in review or blocked.")),
         "task" => {
             let id = arg("task_id");
             if id.is_empty() {
                 return Err(json!({"code": -32602, "message": "task_id is required"}));
             }
-            ("Work on a task", format!("{PROJECT} Work on harness task #{id}: call get_context if you have not yet, then claim_task {id}, read it with get_task and view its image attachments. Follow the harness workflow and finish with finish_task."))
+            ("Work on a task", format!("{PROJECT} Work on harnessr task #{id}: call get_context if you have not yet, then claim_task {id}, read it with get_task and view its image attachments. Follow the harnessr workflow and finish with finish_task."))
         }
         "status" => ("Project status", format!("{PROJECT} Call get_context and give me a short summary: what is in progress (and by which machine), what waits for my review, what is blocked, open questions for me, and the last handoff. Do not change anything.")),
         "handoff" => ("Wrap up", format!("{PROJECT} I am leaving this machine. For every task you claimed: post_progress with the current state, link_commit for commits you made, and release_task if it is not finished. Then write_handoff (what was done, what is left, where to continue). Record lasting decisions with add_memory.")),
         "remember" => {
             let t = params.get("arguments").and_then(|a| a.get("text")).and_then(Value::as_str).unwrap_or("").trim().to_string();
-            ("Remember", format!("{PROJECT} Store this in the harness memory with add_memory (search_memory first; if it replaces an older entry use supersedes, pick a fitting kind): {t}"))
+            ("Remember", format!("{PROJECT} Store this in the harnessr memory with add_memory (search_memory first; if it replaces an older entry use supersedes, pick a fitting kind): {t}"))
         }
         _ => return Err(json!({"code": -32602, "message": format!("unknown prompt: {name}")})),
     };

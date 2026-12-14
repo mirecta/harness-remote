@@ -1,8 +1,8 @@
 [package]
-name = "harness"
+name = "harnessr"
 version = "0.1.0"
 edition = "2021"
-description = "Remote harness: shared memory, decisions and task board for AI coding agents"
+description = "harnessr: shared memory, decisions and task board for AI coding agents"
 
 [dependencies]
 anyhow = "1"
