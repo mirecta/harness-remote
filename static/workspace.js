@@ -1,0 +1,545 @@
+// Workspace: agent chat (ACP events over SSE), file browser, git changes and history.
+(() => {
+  const ws = document.querySelector("[data-ws]");
+  if (!ws) return;
+  const T = (k) => (window.I18N && window.I18N[k]) || k;
+  const W = ws.dataset.worker, P = ws.dataset.project, SID = ws.dataset.session, TASK = ws.dataset.task;
+  const ROOT = ws.dataset.root;
+  const $ = (s, r = document) => r.querySelector(s);
+
+  // ------------------------------------------------------------- helpers
+  const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const h = (tag, attrs = {}, ...kids) => {
+    const e = document.createElement(tag);
+    for (const [k, v] of Object.entries(attrs)) {
+      if (v == null || v === false) continue;
+      if (k === "class") e.className = v;
+      else if (k === "html") e.innerHTML = v;
+      else if (k.startsWith("on")) e.addEventListener(k.slice(2), v);
+      else e.setAttribute(k, v === true ? "" : v);
+    }
+    for (const kid of kids.flat()) if (kid != null && kid !== false) e.append(kid instanceof Node ? kid : document.createTextNode(kid));
+    return e;
+  };
+  const md = (s) => window.DOMPurify.sanitize(window.marked.parse(s || "", { gfm: true }));
+  async function errorText(r) {
+    const t = await r.text();
+    try { const d = new DOMParser().parseFromString(t, "text/html"); const e = d.querySelector(".error"); if (e) return e.textContent; } catch (_) {}
+    return t.slice(0, 400) || r.statusText;
+  }
+  async function getJSON(url, opts) {
+    const r = await fetch(url, opts);
+    if (!r.ok) throw new Error(await errorText(r));
+    return r.json();
+  }
+  const postJSON = (url, body) => getJSON(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
+  const api = (p, q) => `/api/ws/${encodeURIComponent(W)}/${encodeURIComponent(P)}/${p}` + (q ? "?" + new URLSearchParams(q) : "");
+  const debounce = (fn, ms) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; };
+  const errBox = (msg) => h("div", { class: "ws-error" }, msg);
+
+  // -------------------------------------------------------- highlighting
+  const LANG = { rs: "rust", toml: "ini", js: "javascript", mjs: "javascript", cjs: "javascript", jsx: "javascript", ts: "typescript", tsx: "typescript",
+    py: "python", sh: "bash", bash: "bash", zsh: "bash", json: "json", md: "markdown", html: "xml", htm: "xml", xml: "xml", svg: "xml", css: "css", scss: "scss",
+    less: "less", c: "c", h: "c", cpp: "cpp", hpp: "cpp", cc: "cpp", cxx: "cpp", go: "go", java: "java", kt: "kotlin", swift: "swift", yaml: "yaml", yml: "yaml",
+    sql: "sql", glsl: "glsl", vert: "glsl", frag: "glsl", comp: "glsl", geom: "glsl", tesc: "glsl", tese: "glsl", hlsl: "cpp", wgsl: "rust", lua: "lua", rb: "ruby",
+    php: "php", cs: "csharp", ini: "ini", cfg: "ini", conf: "ini", lock: "ini", diff: "diff", patch: "diff", proto: "protobuf", graphql: "graphql", r: "r", pl: "perl" };
+  const IMG = ["png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "avif"];
+  const extOf = (p) => { const n = p.split("/").pop().toLowerCase(); return n.includes(".") ? n.split(".").pop() : n; };
+  const langOf = (p) => { const n = p.split("/").pop().toLowerCase(); if (n === "makefile") return "makefile"; if (n === "dockerfile") return "dockerfile"; return LANG[extOf(p)]; };
+  function hl(code, lang) {
+    try { if (lang && window.hljs && hljs.getLanguage(lang)) return hljs.highlight(code, { language: lang, ignoreIllegals: true }).value; } catch (_) {}
+    return esc(code);
+  }
+  function codeBlock(text, lang) {
+    const lines = text.split("\n");
+    if (lines.length > 1 && lines[lines.length - 1] === "") lines.pop();
+    const gutter = lines.map((_, i) => i + 1).join("\n");
+    return h("div", { class: "code" }, h("pre", { class: "gutter" }, gutter), h("pre", { class: "src" }, h("code", { class: "hljs", html: hl(lines.join("\n"), lang) })));
+  }
+
+  // Unified diff text → colored block.
+  function renderUnified(text) {
+    const box = h("div", { class: "diff" });
+    if (!text.trim()) { box.append(h("p", { class: "muted center" }, T("ws.no_changes"))); return box; }
+    let file = null;
+    for (const line of text.split("\n")) {
+      if (line.startsWith("diff --git")) {
+        const m = line.match(/ b\/(.*)$/);
+        file = h("div", { class: "diff-file" }, h("div", { class: "diff-name" }, m ? m[1] : line));
+        box.append(file);
+        continue;
+      }
+      if (!file) { file = h("div", { class: "diff-file" }); box.append(file); }
+      if (/^(index |--- |\+\+\+ |new file|deleted file|similarity|rename |old mode|new mode)/.test(line)) continue;
+      const cls = line.startsWith("@@") ? "hunk" : line.startsWith("+") ? "add" : line.startsWith("-") ? "del" : line.startsWith("\\") ? "meta" : "ctx";
+      file.append(h("div", { class: "dl " + cls }, line || " "));
+    }
+    return box;
+  }
+
+  // oldText/newText (from ACP edit tool calls) → line diff.
+  function renderEdit(path, oldText, newText) {
+    const a = (oldText || "").split("\n"), b = (newText || "").split("\n");
+    const rows = [];
+    if (!oldText) b.forEach((l) => rows.push(["add", l]));
+    else if (a.length * b.length > 400000) { a.forEach((l) => rows.push(["del", l])); b.forEach((l) => rows.push(["add", l])); }
+    else {
+      const n = a.length, m = b.length, dp = Array.from({ length: n + 1 }, () => new Uint32Array(m + 1));
+      for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) dp[i][j] = a[i] === b[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+      let i = 0, j = 0;
+      while (i < n && j < m) {
+        if (a[i] === b[j]) { rows.push(["ctx", a[i]]); i++; j++; }
+        else if (dp[i + 1][j] >= dp[i][j + 1]) rows.push(["del", a[i++]]);
+        else rows.push(["add", b[j++]]);
+      }
+      while (i < n) rows.push(["del", a[i++]]);
+      while (j < m) rows.push(["add", b[j++]]);
+    }
+    const lang = langOf(path || "");
+    const box = h("div", { class: "diff" }, h("div", { class: "diff-file" }, path ? h("div", { class: "diff-name", onclick: () => openFile(relPath(path)) }, relPath(path)) : null,
+      ...rows.map(([c, l]) => h("div", { class: "dl " + c, html: (c === "add" ? "+" : c === "del" ? "-" : " ") + hl(l, lang) || " " }))));
+    return box;
+  }
+  let CWD = "";
+  const relPath = (p) => (CWD && p && p.startsWith(CWD + "/") ? p.slice(CWD.length + 1) : p);
+
+  // ---------------------------------------------------------------- tabs
+  document.querySelectorAll(".tab").forEach((b) => b.addEventListener("click", () => {
+    document.querySelectorAll(".tab").forEach((x) => x.classList.toggle("on", x === b));
+    document.querySelectorAll(".pane").forEach((p) => (p.hidden = p.dataset.pane !== b.dataset.tab));
+    if (b.dataset.tab === "changes") loadChanges();
+    if (b.dataset.tab === "history") loadHistory();
+  }));
+
+  // ---------------------------------------------------------------- tree
+  let FILES = [], STATUS = {}, openPath = null;
+  const treeEl = $("#tree"), filterEl = $("#tree-filter");
+
+  async function loadTree() {
+    if (!W) return;
+    try {
+      const v = await getJSON(api("tree", { root: ROOT }));
+      FILES = v.files || [];
+      renderTree();
+      // #tab or #path/to/file in the URL (shareable links)
+      const hash = decodeURIComponent(location.hash.slice(1));
+      if (hash === "changes" || hash === "history") document.querySelector(`.tab[data-tab="${hash}"]`)?.click();
+      else if (hash && FILES.includes(hash) && openPath !== hash) openFile(hash);
+    } catch (e) { treeEl.replaceChildren(errBox(e.message)); }
+  }
+
+  function buildTree(files) {
+    const root = { dirs: new Map(), files: [] };
+    for (const f of files) {
+      const parts = f.split("/");
+      let node = root;
+      for (const d of parts.slice(0, -1)) {
+        if (!node.dirs.has(d)) node.dirs.set(d, { dirs: new Map(), files: [] });
+        node = node.dirs.get(d);
+      }
+      node.files.push(f);
+    }
+    return root;
+  }
+
+  function fileRow(path, label) {
+    const st = STATUS[path];
+    return h("a", { class: "tf" + (path === openPath ? " on" : "") + (st ? " st-" + st : ""), href: "#", title: path,
+      onclick: (e) => { e.preventDefault(); openFile(path); } }, label, st ? h("span", { class: "gs" }, st) : null);
+  }
+
+  function renderDir(node, prefix, container) {
+    for (const [name, sub] of [...node.dirs.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+      const path = prefix + name + "/";
+      const changed = Object.keys(STATUS).some((p) => p.startsWith(path));
+      const det = h("details", { class: "td" }, h("summary", { class: changed ? "changed" : "" }, name));
+      let rendered = false;
+      det.addEventListener("toggle", () => {
+        if (det.open && !rendered) { rendered = true; const box = h("div", { class: "tchildren" }); renderDir(sub, path, box); det.append(box); }
+      });
+      if (openPath && openPath.startsWith(path)) det.open = true;
+      container.append(det);
+    }
+    for (const f of node.files.sort()) container.append(fileRow(f, f.split("/").pop()));
+  }
+
+  function renderTree() {
+    const q = filterEl.value.trim().toLowerCase();
+    treeEl.replaceChildren();
+    if (q) {
+      const hits = FILES.filter((f) => f.toLowerCase().includes(q)).slice(0, 400);
+      hits.forEach((f) => treeEl.append(fileRow(f, f)));
+      return;
+    }
+    renderDir(buildTree(FILES), "", treeEl);
+  }
+  filterEl && filterEl.addEventListener("input", debounce(renderTree, 120));
+
+  // -------------------------------------------------------------- viewer
+  const viewer = $("#viewer");
+
+  async function openFile(path) {
+    openPath = path;
+    history.replaceState(null, "", "#" + encodeURI(path));
+    document.querySelectorAll(".tab").forEach((x) => x.classList.toggle("on", x.dataset.tab === "files"));
+    document.querySelectorAll(".pane").forEach((p) => (p.hidden = p.dataset.pane !== "files"));
+    treeEl.querySelectorAll(".tf").forEach((a) => a.classList.toggle("on", a.title === path));
+    const url = api("raw", { root: ROOT, path });
+    const ext = extOf(path);
+    const head = h("div", { class: "viewer-head" }, h("span", { class: "vpath" }, path));
+    const actions = h("span", { class: "row" });
+    head.append(actions);
+    const body = h("div", { class: "viewer-body" });
+    viewer.replaceChildren(head, body);
+    if (TASK) actions.append(h("button", { class: "small-btn", onclick: (e) => attach(path, e.target) }, T("ws.attach")));
+    actions.append(h("a", { class: "btn small-btn", href: url, download: path.split("/").pop() }, T("ws.download")));
+
+    if (IMG.includes(ext)) {
+      body.append(h("div", { class: "imgview" }, h("img", { src: url, alt: path })));
+      return;
+    }
+    if (ext === "pdf") { body.append(h("p", {}, h("a", { href: url, target: "_blank" }, path))); return; }
+    try {
+      const r = await fetch(url);
+      if (!r.ok) throw new Error(await errorText(r));
+      if (r.headers.get("X-Harness-Binary") === "1") { body.append(h("p", { class: "muted center" }, T("ws.binary"))); return; }
+      const text = await r.text();
+      if (ext === "svg") {
+        body.append(h("div", { class: "imgview" }, h("img", { src: "data:image/svg+xml;charset=utf-8," + encodeURIComponent(text) })));
+        body.append(codeBlock(text, "xml"));
+        return;
+      }
+      if (ext === "md" || ext === "markdown") {
+        const rendered = h("div", { class: "md mdview", html: md(text) });
+        const source = codeBlock(text, "markdown");
+        source.hidden = true;
+        const toggle = h("button", { class: "small-btn", onclick: () => { source.hidden = !source.hidden; rendered.hidden = !rendered.hidden; toggle.textContent = source.hidden ? T("ws.source") : T("ws.rendered"); } }, T("ws.source"));
+        actions.prepend(toggle);
+        body.append(rendered, source);
+        return;
+      }
+      body.append(codeBlock(text, langOf(path)));
+    } catch (e) { body.append(errBox(e.message)); }
+  }
+
+  async function attach(path, btn) {
+    btn.disabled = true;
+    try { await postJSON(api("attach"), { root: ROOT, path, task_id: Number(TASK) }); btn.textContent = T("ws.attached"); }
+    catch (e) { alert(e.message); btn.disabled = false; }
+  }
+
+  // ------------------------------------------------------------- changes
+  const changesEl = $("#changes"), diffEl = $("#diff");
+  async function loadStatus() {
+    if (!W) return;
+    try {
+      const s = await getJSON(api("git/status", { root: ROOT }));
+      STATUS = {};
+      for (const f of s.files) STATUS[f.path] = (f.x === "?" ? "?" : (f.x.trim() || f.y.trim()));
+      const cnt = $("#changes-count");
+      if (cnt) cnt.textContent = s.files.length || "";
+      const br = $("#ws-branch");
+      if (br && s.branch) { br.hidden = false; br.textContent = "⎇ " + s.branch; }
+      $("#git-branch").textContent = s.branch ? `⎇ ${s.branch}` + (s.ahead != null ? `  ↑${s.ahead} ↓${s.behind}` : "") : "";
+      changesEl.replaceChildren();
+      if (!s.files.length) changesEl.append(h("p", { class: "muted small" }, T("ws.no_changes")));
+      else {
+        changesEl.append(h("a", { class: "tf", href: "#", onclick: (e) => { e.preventDefault(); showDiff(null); } }, T("ws.whole_diff")));
+        for (const f of s.files) {
+          const code = STATUS[f.path];
+          changesEl.append(h("a", { class: "tf st-" + code, href: "#", title: f.path, onclick: (e) => { e.preventDefault(); showDiff(f.path); } }, f.path, h("span", { class: "gs" }, code)));
+        }
+      }
+      if (filterEl && !filterEl.value) renderTree();
+      return s;
+    } catch (e) { changesEl.replaceChildren(errBox(e.message)); }
+  }
+  async function loadChanges() { await loadStatus(); }
+  async function showDiff(path) {
+    diffEl.replaceChildren(h("p", { class: "muted center" }, "…"));
+    try {
+      const q = { root: ROOT };
+      if (path) q.path = path;
+      const d = await getJSON(api("git/diff", q));
+      const head = h("div", { class: "viewer-head" }, h("span", { class: "vpath" }, path || T("ws.whole_diff")));
+      if (path) head.append(h("button", { class: "small-btn", onclick: () => openFile(path) }, T("ws.files")));
+      diffEl.replaceChildren(head, renderUnified(d.diff));
+      if (d.truncated) diffEl.append(h("p", { class: "muted" }, T("ws.truncated")));
+    } catch (e) { diffEl.replaceChildren(errBox(e.message)); }
+  }
+  const gitOut = $("#git-out");
+  const showOut = (text, bad) => { gitOut.hidden = false; gitOut.textContent = text; gitOut.classList.toggle("bad", !!bad); };
+  $("#commit-form") && $("#commit-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const msg = $("#commit-msg").value.trim();
+    if (!msg) return;
+    try { const r = await postJSON(api("git/commit"), { root: ROOT, message: msg }); showOut(r.output); $("#commit-msg").value = ""; loadStatus(); loadHistory(); }
+    catch (err) { showOut(err.message, true); }
+  });
+  $("#push-btn") && $("#push-btn").addEventListener("click", async (e) => {
+    e.target.disabled = true;
+    try { const r = await postJSON(api("git/push"), { root: ROOT }); showOut(r.output || "ok"); loadStatus(); }
+    catch (err) { showOut(err.message, true); }
+    e.target.disabled = false;
+  });
+
+  async function loadHistory() {
+    const el = $("#history");
+    try {
+      const v = await getJSON(api("git/log", { root: ROOT }));
+      el.replaceChildren(...v.commits.map((c) => h("div", { class: "commit-row" }, h("code", {}, c.short), h("span", { class: "grow" }, c.subject), h("span", { class: "muted small" }, `${c.author} · ${c.when}`))));
+    } catch (e) { el.replaceChildren(errBox(e.message)); }
+  }
+
+  $("#ws-refresh") && $("#ws-refresh").addEventListener("click", () => { loadTree(); loadStatus(); if (openPath) openFile(openPath); });
+  const refreshSoon = debounce(() => { loadTree(); loadStatus(); if (openPath && !$(".pane[data-pane=files]").hidden) openFile(openPath); }, 1500);
+
+  // ----------------------------------------------------------------- chat
+  if (SID) initChat();
+
+  function initChat() {
+    const log = $("#chat-log");
+    const statusEl = $("#ws-status"), modeEl = $("#ws-mode"), modelEl = $("#ws-model"), promptEl = $("#prompt");
+    const fillSelect = (sel, items, current) => {
+      if (!sel || !Array.isArray(items) || !items.length) return;
+      sel.innerHTML = "";
+      for (const it of items) {
+        const o = document.createElement("option");
+        o.value = it.id; o.textContent = it.name || it.id; if (it.description) o.title = it.description;
+        sel.appendChild(o);
+      }
+      if (current) sel.value = current;
+      sel.hidden = false;
+    };
+    const tools = new Map(), perms = new Map();
+    let assistant = null, assistantText = "", thought = null, thoughtText = "", planEl = null, lastSeq = 0;
+    const nearBottom = () => log.scrollHeight - log.scrollTop - log.clientHeight < 120;
+    const add = (node) => { const stick = nearBottom(); log.append(node); if (stick) log.scrollTop = log.scrollHeight; };
+    const flushAssistant = () => { if (assistant) { const stick = nearBottom(); assistant.innerHTML = md(assistantText); if (stick) log.scrollTop = log.scrollHeight; } };
+    const breakText = () => { if (raf) { cancelAnimationFrame(raf); raf = 0; } flushAssistant(); assistant = null; assistantText = ""; thought = null; thoughtText = ""; };
+    let raf = 0;
+    const renderAssistant = () => { if (raf) return; raf = requestAnimationFrame(() => { raf = 0; flushAssistant(); }); };
+
+    function setStatus(s) {
+      if (!statusEl || !s) return;
+      statusEl.className = "badge ss-" + s;
+      statusEl.textContent = T("ws.status." + s);
+      const ended = s === "ended" || s === "error";
+      $("#composer").classList.toggle("disabled", ended);
+      promptEl.disabled = ended;
+      $("#ws-cancel").hidden = s !== "running";
+    }
+
+    const ICON = { read: "📖", edit: "✏️", delete: "🗑", move: "📦", search: "🔎", execute: "▶", think: "💭", fetch: "🌐", switch_mode: "🔀", other: "🔧" };
+    function toolContent(box, content) {
+      box.replaceChildren();
+      for (const c of content || []) {
+        if (c.type === "diff") box.append(renderEdit(c.path, c.oldText, c.newText));
+        else if (c.type === "content" && c.content && c.content.type === "text") {
+          const t = c.content.text || "";
+          const pre = h("pre", { class: "tool-out" }, t.length > 6000 ? t.slice(0, 6000) + "\n…" : t);
+          box.append(pre);
+        } else if (c.type === "content" && c.content && c.content.type === "image") {
+          box.append(h("img", { class: "tool-img", src: `data:${c.content.mimeType};base64,${c.content.data}` }));
+        }
+      }
+    }
+    function toolCard(u) {
+      const card = h("div", { class: "tool" });
+      const title = h("span", { class: "tool-title" });
+      const st = h("span", { class: "tool-st" });
+      const body = h("div", { class: "tool-body" });
+      const head = h("div", { class: "tool-head", onclick: () => card.classList.toggle("open") }, h("span", { class: "tool-icon" }, ICON[u.kind] || "🔧"), title, st);
+      card.append(head, body);
+      const rec = { card, title, st, body, kind: u.kind, locations: [] };
+      tools.set(u.toolCallId, rec);
+      return rec;
+    }
+    function updateTool(rec, u) {
+      if (u.title) rec.title.textContent = u.title;
+      if (u.kind) rec.kind = u.kind;
+      if (u.status) { rec.st.className = "tool-st " + u.status; rec.st.textContent = u.status === "completed" ? "✓" : u.status === "failed" ? "✕" : "…"; }
+      if (u.locations && u.locations.length) {
+        rec.locations = u.locations;
+        rec.title.title = u.locations.map((l) => l.path).join("\n");
+      }
+      if (u.rawInput && u.rawInput.command && !rec.cmd) {
+        rec.cmd = h("pre", { class: "tool-cmd" }, "$ " + u.rawInput.command);
+        rec.body.prepend(rec.cmd);
+      }
+      if (u.content) {
+        const box = h("div");
+        toolContent(box, u.content);
+        rec.body.replaceChildren(...(rec.cmd ? [rec.cmd] : []), box);
+        if (u.content.some((c) => c.type === "diff")) rec.card.classList.add("open", "has-diff");
+      }
+      if (u.status === "completed" && (rec.kind === "edit" || rec.kind === "delete" || rec.kind === "move" || rec.kind === "execute")) refreshSoon();
+    }
+
+    // "Continue in Zed": folder + Claude session id for `claude --resume`.
+    const shq = (s) => (/^[\w@%+=:,./~-]+$/.test(s) ? s : "'" + s.replace(/'/g, "'\\''") + "'");
+    let contCwd = "", contId = "";
+    function showContinue(cwd, id) {
+      if (cwd) contCwd = cwd;
+      if (id) contId = id;
+      const box = $("#ws-continue");
+      if (!box || !contCwd) return;
+      box.hidden = false;
+      $("#cz-zed").textContent = "zed " + shq(contCwd);
+      if (contId) { $("#cz-resume-box").hidden = false; $("#cz-resume").textContent = `cd ${shq(contCwd)} && claude --resume ${contId}`; }
+    }
+    document.querySelectorAll("[data-copy]").forEach((b) => b.addEventListener("click", async () => {
+      const text = $("#" + b.dataset.copy).textContent;
+      try { await navigator.clipboard.writeText(text); } catch {
+        const r = document.createRange(); r.selectNodeContents($("#" + b.dataset.copy)); const s = getSelection(); s.removeAllRanges(); s.addRange(r); document.execCommand("copy");
+      }
+      const old = b.textContent; b.textContent = T("ws.copied"); setTimeout(() => (b.textContent = old), 1200);
+    }));
+
+    function permissionCard(ev) {
+      const tc = ev.toolCall || {};
+      const btns = h("div", { class: "row" });
+      const card = h("div", { class: "perm" }, h("div", { class: "perm-title" }, "🔐 " + T("ws.permission")), h("div", { class: "perm-tool" }, tc.title || ""));
+      const hasDiff = (tc.content || []).some((c) => c.type === "diff");
+      if (tc.rawInput && !hasDiff) {
+        const preview = tc.rawInput.command ? "$ " + tc.rawInput.command : JSON.stringify(tc.rawInput, null, 2);
+        card.append(h("pre", { class: "tool-out" }, preview.length > 3000 ? preview.slice(0, 3000) + "…" : preview));
+      }
+      if (tc.content) { const box = h("div"); toolContent(box, tc.content); card.append(box); }
+      for (const o of ev.options || []) {
+        const cls = o.kind && o.kind.startsWith("reject") ? "danger" : o.kind === "allow_once" ? "primary" : "";
+        btns.append(h("button", { class: cls, "data-opt": o.optionId, onclick: async (e) => {
+          btns.querySelectorAll("button").forEach((b) => (b.disabled = true));
+          try { await postJSON(`/api/sessions/${SID}/permission`, { request_id: ev.request_id, option_id: o.optionId }); }
+          catch (err) { alert(err.message); btns.querySelectorAll("button").forEach((b) => (b.disabled = false)); }
+        } }, o.name));
+      }
+      card.append(btns);
+      perms.set(ev.request_id, { card, btns, options: ev.options || [] });
+      return card;
+    }
+
+    function apply(ev) {
+      switch (ev.kind) {
+        case "user":
+          breakText();
+          add(h("div", { class: "msg user" }, h("div", { class: "who-line" }, T("ws.you")), h("div", { class: "bubble" }, ev.text)));
+          break;
+        case "update": {
+          const u = ev.update || {};
+          switch (u.sessionUpdate) {
+            case "agent_message_chunk":
+              if (u.content && u.content.type === "text") {
+                if (!assistant) { thought = null; assistant = h("div", { class: "md" }); add(h("div", { class: "msg agent" }, assistant)); assistantText = ""; }
+                assistantText += u.content.text;
+                renderAssistant();
+              }
+              break;
+            case "agent_thought_chunk":
+              if (u.content && u.content.type === "text") {
+                if (!thought) { assistant = null; thoughtText = ""; thought = h("div", { class: "thought-body" }); add(h("details", { class: "thought" }, h("summary", {}, "💭 " + T("ws.thinking")), thought)); }
+                thoughtText += u.content.text;
+                thought.textContent = thoughtText;
+              }
+              break;
+            case "tool_call": {
+              breakText();
+              const rec = tools.get(u.toolCallId) || toolCard(u);
+              if (!rec.card.isConnected) add(rec.card);
+              updateTool(rec, u);
+              break;
+            }
+            case "tool_call_update": {
+              let rec = tools.get(u.toolCallId);
+              if (!rec) { rec = toolCard(u); add(rec.card); }
+              updateTool(rec, u);
+              break;
+            }
+            case "plan": {
+              const entries = u.entries || [];
+              const list = h("ul", { class: "plan-list" }, ...entries.map((e) => h("li", { class: "plan-" + e.status }, h("span", { class: "pmark" }, e.status === "completed" ? "☑" : e.status === "in_progress" ? "▶" : "☐"), e.content)));
+              if (!planEl) { planEl = h("div", { class: "plan" }); add(planEl); }
+              planEl.replaceChildren(h("div", { class: "plan-title" }, "🗒 " + T("ws.plan")), list);
+              break;
+            }
+            case "current_mode_update":
+              if (modeEl && u.currentModeId) modeEl.value = u.currentModeId;
+              break;
+            case "config_option_update":
+              for (const o of u.configOptions || []) {
+                if (o.id === "model" && modelEl && o.currentValue) modelEl.value = o.currentValue;
+                if (o.id === "mode" && modeEl && o.currentValue) modeEl.value = o.currentValue;
+              }
+              break;
+            case "usage_update": {
+              const el = $("#ws-usage");
+              if (el && u.used != null && u.size) el.textContent = `context ${Math.round((100 * u.used) / u.size)}%`;
+              break;
+            }
+          }
+          break;
+        }
+        case "permission":
+          breakText();
+          add(permissionCard(ev));
+          break;
+        case "permission_resolved": {
+          const p = perms.get(ev.request_id);
+          if (p) {
+            p.btns.querySelectorAll("button").forEach((b) => { b.disabled = true; if (b.dataset.opt === ev.optionId) b.classList.add("chosen"); });
+            p.card.classList.add("resolved");
+            if (!ev.optionId) p.card.classList.add("cancelled");
+          }
+          break;
+        }
+        case "status":
+          setStatus(ev.status);
+          if (ev.cwd) CWD = ev.cwd;
+          if (ev.cwd || ev.agent_session_id) showContinue(ev.cwd, ev.agent_session_id);
+          if (ev.branch) { const br = $("#ws-branch"); br.hidden = false; br.textContent = "⎇ " + ev.branch; }
+          if (ev.modes) fillSelect(modeEl, ev.modes, ev.mode);
+          if (ev.models) fillSelect(modelEl, ev.models, ev.model);
+          if (ev.mode && modeEl) modeEl.value = ev.mode;
+          if (ev.model && modelEl) modelEl.value = ev.model;
+          if (ev.status === "idle" && !treeLoaded) { treeLoaded = true; loadTree(); loadStatus(); }
+          if (ev.error) add(errBox(ev.error));
+          break;
+        case "turn_end":
+          breakText();
+          add(h("div", { class: "turn-end" }, `— ${T("ws.turn_end")}` + (ev.stopReason && ev.stopReason !== "end_turn" ? ` (${ev.stopReason})` : "") + " —"));
+          refreshSoon();
+          break;
+        case "error":
+          breakText();
+          add(errBox(ev.message));
+          break;
+      }
+    }
+
+    let treeLoaded = false;
+    const es = new EventSource(`/api/sessions/${SID}/events`);
+    es.onmessage = (m) => {
+      const seq = Number(m.lastEventId || 0);
+      if (seq && seq <= lastSeq) return; // replay after reconnect
+      if (seq) lastSeq = seq;
+      try { apply(JSON.parse(m.data)); } catch (e) { console.error(e); }
+    };
+
+    $("#composer").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const text = promptEl.value.trim();
+      if (!text) return;
+      promptEl.value = "";
+      try { await postJSON(`/api/sessions/${SID}/prompt`, { text }); }
+      catch (err) { promptEl.value = text; add(errBox(err.message)); }
+    });
+    promptEl.addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); $("#composer").requestSubmit(); } });
+    $("#ws-cancel").addEventListener("click", () => postJSON(`/api/sessions/${SID}/cancel`).catch((e) => add(errBox(e.message))));
+    $("#ws-stop").addEventListener("click", () => { if (confirm(T("ws.stop_confirm"))) postJSON(`/api/sessions/${SID}/stop`).catch((e) => add(errBox(e.message))); });
+    modelEl && modelEl.addEventListener("change", () => postJSON(`/api/sessions/${SID}/model`, { model: modelEl.value }).catch((e) => add(errBox(e.message))));
+    modeEl && modeEl.addEventListener("change", () => postJSON(`/api/sessions/${SID}/mode`, { mode: modeEl.value }).catch((e) => add(errBox(e.message))));
+    setTimeout(() => { if (!treeLoaded) { treeLoaded = true; loadTree(); loadStatus(); } }, 2500);
+  }
+
+  if (!SID) { loadTree(); loadStatus(); }
+})();

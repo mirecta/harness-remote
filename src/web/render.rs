@@ -21,7 +21,8 @@ pub fn environment(cfg: &Config) -> Environment<'static> {
         "memory_edit.html",
         "activity.html",
         "settings.html",
-        "feed.html"
+        "feed.html",
+        "workspace.html"
     );
     env.add_global("base_url", cfg.base_url.clone());
     env.add_global("ssh_command", cfg.ssh_command.clone());

@@ -12,9 +12,12 @@
       <a href="/p/{{ project.slug }}/memory">{{ t("board.memory") }}</a>
       <a href="/activity?project={{ project.slug }}">{{ t("board.activity") }}</a>
       {% if project.repo_url %}<a href="{{ project.repo_url }}" target="_blank">⎇ Repo</a>{% endif %}
+      <a href="/p/{{ project.slug }}/files">{{ t("sess.files") }}</a>
     </div>
+    {{ m.sessions_list(sessions) }}
   </div>
   <div class="row">
+    {{ m.start_form("/p/" ~ project.slug ~ "/sessions", start) }}
     <form method="post" action="/p/{{ project.slug }}/sort" class="inline" onsubmit="return confirm('{{ t("board.sort_confirm") }}')"><button>{{ t("board.sort_prio") }}</button></form>
     <details class="pop right"><summary class="btn">{{ t("board.project") }}</summary>
       <form method="post" action="/p/{{ project.slug }}/edit" class="stack">

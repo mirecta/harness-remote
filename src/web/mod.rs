@@ -1,5 +1,6 @@
 //! Web UI (server-rendered) and a small upload API.
 
+mod agent;
 mod render;
 
 use std::collections::HashMap;
@@ -23,13 +24,16 @@ use crate::store::{NewTask, Store, TaskPatch, HUMAN};
 #[derive(Clone)]
 pub struct App {
     store: Store,
+    hub: Arc<crate::hub::Hub>,
     tpl: Arc<minijinja::Environment<'static>>,
 }
 
 const COOKIE: &str = "harness_session";
 
 pub async fn serve(store: Store) -> anyhow::Result<()> {
-    let app = App { tpl: Arc::new(render::environment(&store.cfg)), store: store.clone() };
+    let hub = crate::hub::Hub::new(store.clone());
+    hub.start().await?;
+    let app = App { tpl: Arc::new(render::environment(&store.cfg)), store: store.clone(), hub };
 
     // Expire leases in the background even when nobody looks.
     let bg = store.clone();
@@ -71,6 +75,17 @@ pub async fn serve(store: Store) -> anyhow::Result<()> {
         .route("/t/{id}/shift", post(task_shift))
         .route("/p/{slug}/sort", post(sort_by_priority))
         .route("/api/tasks/{id}/attachments", post(api_upload))
+        .route("/t/{id}/sessions", post(agent::start_task_session))
+        .route("/p/{slug}/sessions", post(agent::start_project_session))
+        .route("/p/{slug}/files", get(agent::files_page))
+        .route("/s/{id}", get(agent::session_page))
+        .route("/api/sessions/{id}/events", get(agent::session_events))
+        .route("/api/sessions/{id}/{action}", post(agent::session_action))
+        .route("/api/ws/{worker}/{slug}/tree", get(agent::ws_tree))
+        .route("/api/ws/{worker}/{slug}/raw", get(agent::ws_raw))
+        .route("/api/ws/{worker}/{slug}/git/{op}", get(agent::ws_git_get).post(agent::ws_git_post))
+        .route("/api/ws/{worker}/{slug}/attach", post(agent::ws_attach))
+        .route("/api/workers", get(agent::workers_api))
         .route_layer(middleware::from_fn_with_state(app.clone(), require_auth));
 
     let router = Router::new()
@@ -78,8 +93,7 @@ pub async fn serve(store: Store) -> anyhow::Result<()> {
         .route("/login", get(login_page).post(login))
         .route("/logout", post(logout))
         .route("/lang/{code}", get(set_lang))
-        .route("/static/app.css", get(|| async { ([(header::CONTENT_TYPE, "text/css")], include_str!("../../static/app.css")) }))
-        .route("/static/app.js", get(|| async { ([(header::CONTENT_TYPE, "text/javascript")], include_str!("../../static/app.js")) }))
+        .route("/static/{*file}", get(static_file))
         .layer(middleware::from_fn(with_lang))
         .layer(DefaultBodyLimit::max(64 * 1024 * 1024))
         .with_state(app);
@@ -88,6 +102,32 @@ pub async fn serve(store: Store) -> anyhow::Result<()> {
     tracing::info!("web UI listening on http://{}", store.cfg.bind);
     axum::serve(listener, router).await?;
     Ok(())
+}
+
+// ------------------------------------------------------------------- static
+
+async fn static_file(Path(file): Path<String>) -> Response {
+    macro_rules! files {
+        ($($name:literal => $mime:literal),* $(,)?) => {
+            match file.as_str() {
+                $( $name => Some(($mime, include_bytes!(concat!("../../static/", $name)).as_slice())), )*
+                _ => None,
+            }
+        };
+    }
+    let found = files!(
+        "app.css" => "text/css",
+        "app.js" => "text/javascript",
+        "workspace.js" => "text/javascript",
+        "vendor/highlight.min.js" => "text/javascript",
+        "vendor/glsl.min.js" => "text/javascript",
+        "vendor/marked.min.js" => "text/javascript",
+        "vendor/purify.min.js" => "text/javascript",
+    );
+    match found {
+        Some((mime, data)) => ([(header::CONTENT_TYPE, mime), (header::CACHE_CONTROL, "public, max-age=300")], data).into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
 }
 
 // ------------------------------------------------------------------- errors
@@ -113,16 +153,16 @@ impl IntoResponse for AppError {
     }
 }
 
-type R<T = Response> = Result<T, AppError>;
+pub(crate) type R<T = Response> = Result<T, AppError>;
 
 impl App {
-    fn page(&self, name: &str, ctx: minijinja::Value) -> R {
+    pub(crate) fn page(&self, name: &str, ctx: minijinja::Value) -> R {
         let t = self.tpl.get_template(name)?;
         Ok(Html(t.render(ctx)?).into_response())
     }
 }
 
-fn back(to: impl AsRef<str>) -> R {
+pub(crate) fn back(to: impl AsRef<str>) -> R {
     Ok(Redirect::to(to.as_ref()).into_response())
 }
 
@@ -303,7 +343,9 @@ async fn dashboard(State(app): State<App>) -> R {
     let review = s.tasks(None, &["review".into()]).await?;
     let active = s.tasks(None, &["in_progress".into()]).await?;
     let feed = s.feed(None, 25).await?;
-    app.page("dashboard.html", context! { projects, questions, review, active, feed })
+    let workers = s.workers().await?;
+    let sessions = s.live_agent_sessions(None).await?;
+    app.page("dashboard.html", context! { projects, questions, review, active, feed, workers, sessions })
 }
 
 #[derive(Deserialize)]
@@ -354,9 +396,12 @@ async fn board(State(app): State<App>, Path(slug): Path<String>, Query(q): Query
     let open: Vec<&TaskListItem> = tasks.iter().filter(|t| t.status != "done" && t.status != "cancelled").collect();
     let done = tasks.iter().filter(|t| t.status == "done").count();
     let counted = tasks.len() - cancelled;
+    let sessions = s.agent_sessions(Some(project.id), None, 8).await?;
+    let start = agent::start_form_ctx(&app, &project.slug, None).await?;
     app.page(
         "board.html",
-        context! { project, columns, cancelled, handoff => handoffs.into_iter().next(), open_tasks => open, done, counted, all_done => q.all_done.is_some() },
+        context! { project, columns, cancelled, handoff => handoffs.into_iter().next(), open_tasks => open, done, counted, all_done => q.all_done.is_some(),
+                   sessions, start },
     )
 }
 
@@ -407,10 +452,12 @@ async fn task_page(State(app): State<App>, Path(id): Path<i64>) -> R {
     let loose: Vec<&Attachment> = attachments.iter().filter(|a| a.event_id.is_none()).collect();
     let open_questions: Vec<&Question> = questions.iter().filter(|q| q.answer.is_none()).collect();
     let done_criteria = criteria.iter().filter(|c| c.done).count();
+    let sessions = s.agent_sessions(None, Some(id), 10).await?;
+    let start = agent::start_form_ctx(&app, &project.slug, Some(&task)).await?;
     app.page(
         "task.html",
         context! { task, project, criteria, done_criteria, deps, blocks, open_questions, attachments, timeline, loose,
-                   statuses => STATUSES, branch_hint => crate::mcp::branch_name(id, "") },
+                   statuses => STATUSES, branch_hint => crate::mcp::branch_name(id, ""), sessions, start },
     )
 }
 
@@ -461,6 +508,7 @@ async fn task_answer(State(app): State<App>, Path(id): Path<i64>, Form(f): Form<
         return Err(anyhow::anyhow!("question does not belong to this task").into());
     }
     app.store.answer(f.question_id, &f.answer).await?;
+    app.hub.on_answer(id, &q.question, &f.answer).await;
     back(format!("/t/{id}"))
 }
 

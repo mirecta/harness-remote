@@ -1,0 +1,122 @@
+{% extends "base.html" %}
+{% import "macros.html" as m %}
+{% block title %}{% if session %}{{ session.title }}{% else %}{{ project.name }} · {{ t("ws.files") }}{% endif %} · Harness{% endblock %}
+{% block main_class %}ws-main{% endblock %}
+{% block content %}
+<div class="ws" data-ws data-worker="{{ worker or '' }}" data-project="{{ project.slug }}" data-root="{{ root }}"
+     data-session="{% if session %}{{ session.id }}{% endif %}" data-task="{% if task %}{{ task.id }}{% endif %}">
+  <div class="ws-head">
+    <div class="ws-title">
+      <a class="muted" href="/p/{{ project.slug }}">{{ project.name }}</a>
+      {% if task %}<span class="muted">/</span> <a href="/t/{{ task.id }}">#{{ task.id }} {{ task.title }}</a>{% endif %}
+      {% if not session %}<span class="muted">/</span> <strong>{{ t("ws.files") }}</strong>{% endif %}
+    </div>
+    <div class="ws-meta">
+      {% if worker %}
+        <span class="chip {% if online %}on{% else %}off{% endif %}" title="{% if online %}{{ t("w.online") }}{% else %}{{ t("w.offline") }}{% endif %}">
+          <span class="dot"></span>{{ worker }}
+        </span>
+      {% endif %}
+      {% if not session and workers and workers|length > 1 %}
+        <select onchange="location.href='?worker='+encodeURIComponent(this.value)">
+          {% for w in workers %}<option {% if w == worker %}selected{% endif %}>{{ w }}</option>{% endfor %}
+        </select>
+      {% endif %}
+      <span class="chip" id="ws-branch" hidden></span>
+      {% if session %}
+        {% if session.auto %}<span class="chip">⚡ {{ t("sess.auto") }}</span>{% endif %}
+        <span class="badge ss-{{ session.status }}" id="ws-status">{{ t("ws.status." ~ session.status) }}</span>
+        <select id="ws-mode" title="{{ t("sess.mode") }}">
+          {% for md in ["default", "acceptEdits", "plan", "bypassPermissions"] %}
+          <option value="{{ md }}" {% if md == session.mode %}selected{% endif %}>{{ t("mode." ~ md) }}</option>
+          {% endfor %}
+        </select>
+        <select id="ws-model" title="{{ t("sess.model") }}" hidden></select>
+        <details class="pop right" id="ws-continue" hidden>
+          <summary class="btn">{{ t("ws.continue") }}</summary>
+          <div class="pop-body stack wide-form">
+            <strong>{{ t("ws.continue_title") }}</strong>
+            <p class="muted small">{{ t("ws.continue_stop") }}</p>
+            <label>{{ t("ws.continue_folder") }}</label>
+            <div class="copy-row"><code id="cz-zed"></code><button type="button" class="small-btn" data-copy="cz-zed">{{ t("ws.copy") }}</button></div>
+            <p class="muted small">{{ t("ws.continue_zed") }}</p>
+            <div id="cz-resume-box" hidden>
+              <label>{{ t("ws.continue_resume") }}</label>
+              <div class="copy-row"><code id="cz-resume"></code><button type="button" class="small-btn" data-copy="cz-resume">{{ t("ws.copy") }}</button></div>
+            </div>
+            <p class="muted small">{{ t("ws.continue_remote") }}</p>
+          </div>
+        </details>
+        <button class="danger" id="ws-stop">{{ t("ws.stop") }}</button>
+      {% endif %}
+    </div>
+  </div>
+  {% if not online %}<div class="ws-banner">{{ t("ws.offline") }}</div>{% endif %}
+
+  <div class="ws-body{% if session %} with-chat{% endif %}">
+    {% if session %}
+    <section class="ws-chat">
+      <div class="chat-log" id="chat-log"></div>
+      <form class="composer" id="composer">
+        <textarea id="prompt" rows="3" placeholder="{{ t("ws.prompt_ph") }}"></textarea>
+        <div class="row between">
+          <span class="muted small" id="ws-usage"></span>
+          <div class="row">
+            <button type="button" id="ws-cancel">{{ t("ws.cancel") }}</button>
+            <button class="primary" type="submit">{{ t("ws.send") }}</button>
+          </div>
+        </div>
+      </form>
+    </section>
+    {% endif %}
+
+    <section class="ws-panel">
+      <div class="tabs">
+        <button class="tab on" data-tab="files">{{ t("ws.files") }}</button>
+        <button class="tab" data-tab="changes">{{ t("ws.changes") }} <span class="count" id="changes-count"></span></button>
+        <button class="tab" data-tab="history">{{ t("ws.history") }}</button>
+        <span class="grow"></span>
+        <button class="icon-btn" id="ws-refresh" title="{{ t("ws.refresh") }}">⟳</button>
+      </div>
+
+      <div class="pane" data-pane="files">
+        <div class="files">
+          <div class="tree-col">
+            <input id="tree-filter" placeholder="{{ t("ws.filter_ph") }}">
+            <div class="tree" id="tree"></div>
+          </div>
+          <div class="viewer" id="viewer"><p class="muted center">{{ t("ws.select_file") }}</p></div>
+        </div>
+      </div>
+
+      <div class="pane" data-pane="changes" hidden>
+        <div class="files">
+          <div class="tree-col">
+            <div class="git-branch small" id="git-branch"></div>
+            <div id="changes"></div>
+            <form class="stack commit" id="commit-form">
+              <textarea id="commit-msg" rows="2" placeholder="{{ t("ws.commit_ph") }}"></textarea>
+              <div class="row">
+                <button class="primary" type="submit">{{ t("ws.commit") }}</button>
+                <button type="button" id="push-btn">{{ t("ws.push") }}</button>
+              </div>
+              <pre class="git-out small" id="git-out" hidden></pre>
+            </form>
+          </div>
+          <div class="viewer" id="diff"><p class="muted center">{{ t("ws.select_file") }}</p></div>
+        </div>
+      </div>
+
+      <div class="pane" data-pane="history" hidden>
+        <div class="history" id="history"></div>
+      </div>
+    </section>
+  </div>
+</div>
+<script>window.I18N = {{ i18n|tojson }};</script>
+<script src="/static/vendor/highlight.min.js"></script>
+<script src="/static/vendor/glsl.min.js"></script>
+<script src="/static/vendor/marked.min.js"></script>
+<script src="/static/vendor/purify.min.js"></script>
+<script src="/static/workspace.js"></script>
+{% endblock %}

@@ -191,3 +191,30 @@ pub struct Handoff {
     pub next_steps: String,
     pub created_at: String,
 }
+
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct WorkerRow {
+    pub name: String,
+    pub hostname: String,
+    pub version: String,
+    pub projects: String,
+    pub online: bool,
+    pub last_seen: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct AgentSession {
+    pub id: String,
+    pub worker: String,
+    pub project_id: i64,
+    pub task_id: Option<i64>,
+    pub title: String,
+    pub cwd: String,
+    pub branch: String,
+    pub status: String,
+    pub mode: String,
+    pub auto: bool,
+    pub error: String,
+    pub created_at: String,
+    pub updated_at: String,
+}

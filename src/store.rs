@@ -578,11 +578,14 @@ impl Store {
     /// Claims the most important ready task in a project.
     pub async fn claim_next(&self, project: &Project, agent: &str, auto_only: bool) -> Result<Option<Task>> {
         self.expire_leases().await?;
+        // Interactive agents skip ⚡ tasks while a worker is online to run them.
+        let skip_auto = !auto_only && self.auto_reserved(project).await?;
         let ids: Vec<i64> = sqlx::query_scalar(&format!(
-            "SELECT id FROM tasks WHERE project_id = ? AND status = 'todo' AND (? = 0 OR auto = 1) AND {DEPS_DONE} ORDER BY rank, id"
+            "SELECT id FROM tasks WHERE project_id = ? AND status = 'todo' AND (? = 0 OR auto = 1) AND (? = 0 OR auto = 0) AND {DEPS_DONE} ORDER BY rank, id"
         ))
         .bind(project.id)
         .bind(auto_only)
+        .bind(skip_auto)
         .fetch_all(&self.pool)
         .await?;
         for id in ids {
@@ -990,6 +993,146 @@ impl Store {
             "timeline": self.task_events(id).await?.into_iter().map(|e| json!({
                 "id": e.id, "kind": e.kind, "author": e.author, "body": e.body, "at": e.created_at})).collect::<Vec<_>>(),
         }))
+    }
+
+    // --------------------------------------------------------------- workers
+
+    pub async fn worker_online(&self, name: &str, hostname: &str, version: &str, projects: &Value) -> Result<()> {
+        sqlx::query(
+            "INSERT INTO workers (name, hostname, version, projects, online, last_seen) VALUES (?1, ?2, ?3, ?4, 1, ?5)
+             ON CONFLICT(name) DO UPDATE SET hostname = ?2, version = ?3, projects = ?4, online = 1, last_seen = ?5",
+        )
+        .bind(name)
+        .bind(hostname)
+        .bind(version)
+        .bind(projects.to_string())
+        .bind(now())
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    pub async fn worker_seen(&self, name: &str) -> Result<()> {
+        sqlx::query("UPDATE workers SET last_seen = ? WHERE name = ?").bind(now()).bind(name).execute(&self.pool).await?;
+        Ok(())
+    }
+
+    pub async fn worker_offline(&self, name: &str) -> Result<()> {
+        sqlx::query("UPDATE workers SET online = 0 WHERE name = ?").bind(name).execute(&self.pool).await?;
+        Ok(())
+    }
+
+    pub async fn all_workers_offline(&self) -> Result<()> {
+        sqlx::query("UPDATE workers SET online = 0").execute(&self.pool).await?;
+        Ok(())
+    }
+
+    pub async fn workers(&self) -> Result<Vec<WorkerRow>> {
+        Ok(sqlx::query_as("SELECT * FROM workers ORDER BY online DESC, name").fetch_all(&self.pool).await?)
+    }
+
+    /// Online workers that have the project checked out.
+    pub async fn workers_for_project(&self, slug: &str) -> Result<Vec<WorkerRow>> {
+        Ok(sqlx::query_as(
+            "SELECT * FROM workers w WHERE online = 1 AND EXISTS
+               (SELECT 1 FROM json_each(w.projects) j WHERE json_extract(j.value, '$.slug') = ?) ORDER BY name",
+        )
+        .bind(slug)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    /// True when an online worker runs ⚡ tasks of this project, so interactive agents leave them alone.
+    pub async fn auto_reserved(&self, project: &Project) -> Result<bool> {
+        let cutoff = (Utc::now() - Duration::minutes(3)).format("%Y-%m-%dT%H:%M:%SZ").to_string();
+        let n: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM workers w, json_each(w.projects) j
+             WHERE w.online = 1 AND w.last_seen > ? AND json_extract(j.value, '$.slug') = ? AND json_extract(j.value, '$.auto')",
+        )
+        .bind(cutoff)
+        .bind(&project.slug)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(n > 0)
+    }
+
+    // -------------------------------------------------------- agent sessions
+
+    pub async fn create_agent_session(&self, id: &str, worker: &str, project_id: i64, task_id: Option<i64>, title: &str, mode: &str, auto: bool) -> Result<AgentSession> {
+        sqlx::query("INSERT INTO agent_sessions (id, worker, project_id, task_id, title, mode, auto) VALUES (?,?,?,?,?,?,?)")
+            .bind(id)
+            .bind(worker)
+            .bind(project_id)
+            .bind(task_id)
+            .bind(title)
+            .bind(mode)
+            .bind(auto)
+            .execute(&self.pool)
+            .await?;
+        self.agent_session(id).await
+    }
+
+    pub async fn agent_session(&self, id: &str) -> Result<AgentSession> {
+        sqlx::query_as("SELECT * FROM agent_sessions WHERE id = ?")
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await?
+            .ok_or_else(|| anyhow!("session {id} does not exist"))
+    }
+
+    pub async fn update_agent_session(&self, id: &str, status: Option<&str>, cwd: Option<&str>, branch: Option<&str>, mode: Option<&str>, error: Option<&str>) -> Result<()> {
+        sqlx::query(
+            "UPDATE agent_sessions SET status = COALESCE(?, status), cwd = COALESCE(?, cwd), branch = COALESCE(?, branch),
+               mode = COALESCE(?, mode), error = COALESCE(?, error), updated_at = ? WHERE id = ?",
+        )
+        .bind(status)
+        .bind(cwd)
+        .bind(branch)
+        .bind(mode)
+        .bind(error)
+        .bind(now())
+        .bind(id)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    pub async fn agent_sessions(&self, project_id: Option<i64>, task_id: Option<i64>, limit: i64) -> Result<Vec<AgentSession>> {
+        Ok(sqlx::query_as(
+            "SELECT * FROM agent_sessions WHERE (?1 IS NULL OR project_id = ?1) AND (?2 IS NULL OR task_id = ?2)
+             ORDER BY CASE WHEN status IN ('ended','error') THEN 1 ELSE 0 END, created_at DESC LIMIT ?3",
+        )
+        .bind(project_id)
+        .bind(task_id)
+        .bind(limit)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    pub async fn live_agent_sessions(&self, worker: Option<&str>) -> Result<Vec<AgentSession>> {
+        Ok(sqlx::query_as("SELECT * FROM agent_sessions WHERE status NOT IN ('ended','error') AND (?1 IS NULL OR worker = ?1)")
+            .bind(worker)
+            .fetch_all(&self.pool)
+            .await?)
+    }
+
+    pub async fn add_session_event(&self, session_id: &str, data: &Value) -> Result<i64> {
+        Ok(sqlx::query_scalar(
+            "INSERT INTO session_events (session_id, seq, data)
+             VALUES (?1, (SELECT COALESCE(MAX(seq), 0) + 1 FROM session_events WHERE session_id = ?1), ?2) RETURNING seq",
+        )
+        .bind(session_id)
+        .bind(data.to_string())
+        .fetch_one(&self.pool)
+        .await?)
+    }
+
+    pub async fn session_events(&self, session_id: &str, after: i64) -> Result<Vec<(i64, String)>> {
+        Ok(sqlx::query_as("SELECT seq, data FROM session_events WHERE session_id = ? AND seq > ? ORDER BY seq")
+            .bind(session_id)
+            .bind(after)
+            .fetch_all(&self.pool)
+            .await?)
     }
 
     // ------------------------------------------------------------------ auth

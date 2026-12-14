@@ -50,7 +50,7 @@ document.querySelectorAll("form").forEach((f) =>
 
 // Live refresh: reload when something changed and the user is not typing.
 (async () => {
-  if (location.pathname === "/login") return;
+  if (location.pathname === "/login" || document.querySelector("[data-ws]")) return;
   let last = null;
   const busy = () => {
     const a = document.activeElement;

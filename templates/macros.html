@@ -55,3 +55,34 @@
   <button class="primary">{{ t("common.answer") }}</button>
 </form>
 {%- endmacro %}
+
+{% macro sessions_list(sessions) %}
+{% if sessions %}<ul class="sessions">
+{% for s in sessions %}<li><a href="/s/{{ s.id }}">
+  <span class="badge ss-{{ s.status }}">{{ t("ws.status." ~ s.status) }}</span>
+  <span class="sess-title clip">{{ s.title }}</span>
+  <span class="sess-meta muted small">{{ s.worker }}{% if s.auto %} ⚡{% endif %} · {{ s.updated_at|ago }}</span>
+</a></li>{% endfor %}
+</ul>{% endif %}
+{% endmacro %}
+
+{% macro start_form(action, start) %}
+<details class="pop right start-agent"><summary class="btn primary">{{ t("sess.start") }}</summary>
+{% if start.workers %}
+  <form method="post" action="{{ action }}" class="stack wide-form">
+    <strong>{{ t("sess.start_on") }}</strong>
+    <label>{{ t("sess.worker") }}
+      <select name="worker">{% for w in start.workers %}<option>{{ w }}</option>{% endfor %}</select></label>
+    <label>{{ t("sess.mode") }}
+      <select name="mode">{% for md in ["default", "acceptEdits", "plan", "dontAsk"] %}<option value="{{ md }}">{{ t("mode." ~ md) }}</option>{% endfor %}</select></label>
+    <label>{{ t("sess.model") }}
+      <select name="model">{% for md in [["", t("sess.model_default")], ["opus", "Opus"], ["sonnet", "Sonnet"], ["haiku", "Haiku"], ["fable", "Fable"]] %}<option value="{{ md[0] }}">{{ md[1] }}</option>{% endfor %}</select></label>
+    <label class="check"><input type="checkbox" name="worktree" value="1" checked> {{ t("sess.worktree") }}</label>
+    <label>{{ t("sess.prompt") }} <textarea name="prompt" rows="7">{{ start.prompt }}</textarea></label>
+    <button class="primary">{{ t("sess.start") }}</button>
+  </form>
+{% else %}
+  <div class="pop-body stack wide-form"><p class="muted">{{ t("sess.no_workers") }}</p></div>
+{% endif %}
+</details>
+{% endmacro %}

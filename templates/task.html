@@ -83,6 +83,11 @@
 
 <aside class="task-side">
   <section>
+    <div class="row between"><h3>{{ t("sess.title") }}</h3>{{ m.start_form("/t/" ~ task.id ~ "/sessions", start) }}</div>
+    {{ m.sessions_list(sessions) }}
+    <a class="small" href="/p/{{ project.slug }}/files">{{ t("sess.files") }}</a>
+  </section>
+  <section>
     <form method="post" action="/t/{{ task.id }}/status" class="stack">
       <label>{{ t("task.status") }}
       <select name="status" onchange="this.form.submit()">

@@ -1,172 +1,843 @@
-//! Autonomous worker: runs on a machine that has the repo checked out.
-//! Loop: claim an `auto` task over SSH → git worktree → `claude -p` with the harness MCP → clean up.
+//! `harnessr worker`: daemon on a machine with project checkouts.
+//! Keeps a link to the server over SSH and serves requests: agent sessions (ACP),
+//! file browsing and git operations.
 
-use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::collections::HashMap;
+use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
-use anyhow::{bail, Context, Result};
+use anyhow::{anyhow, bail, Context, Result};
+use base64::Engine;
+use serde::Deserialize;
 use serde_json::{json, Value};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::process::Command;
+use tokio::sync::mpsc;
 
-use crate::{hostname, remote_command};
+use crate::acp::Acp;
+use crate::hostname;
 
 #[derive(clap::Args, Clone, Debug)]
 pub struct WorkerArgs {
-    /// Project slug (default: first line of .harness in --repo).
+    /// Config file (default ~/.config/harnessr/worker.toml).
+    // Own id: `config` would collide with the global --config / $HARNESS_CONFIG (the server config).
+    #[arg(long = "worker-config", id = "worker_config")]
+    config: Option<PathBuf>,
+    /// Print an example config and exit.
     #[arg(long)]
-    project: Option<String>,
-    /// Git repository to work in.
-    #[arg(long, default_value = ".")]
-    repo: PathBuf,
-    /// How to reach the harness binary.
-    #[arg(long, env = "HARNESS_REMOTE", default_value = "ssh server harness")]
+    example: bool,
+}
+
+#[derive(Deserialize, Debug, Clone)]
+#[serde(deny_unknown_fields)]
+struct FileConfig {
+    name: Option<String>,
+    remote: Option<String>,
+    acp: Option<Vec<String>>,
+    worktrees: Option<String>,
+    model: Option<String>,
+    #[serde(default)]
+    projects: HashMap<String, ProjectEntry>,
+}
+
+#[derive(Deserialize, Debug, Clone)]
+#[serde(untagged)]
+enum ProjectEntry {
+    Path(String),
+    Full {
+        path: String,
+        #[serde(default)]
+        auto: bool,
+    },
+}
+
+#[derive(Debug, Clone)]
+struct Project {
+    path: PathBuf,
+    auto: bool,
+}
+
+#[derive(Debug, Clone)]
+struct Config {
+    name: String,
     remote: String,
-    /// Agent name (default: <hostname>-worker).
-    #[arg(long)]
-    agent: Option<String>,
-    /// Directory for git worktrees (default: <repo>/../<repo-name>-worktrees).
-    #[arg(long)]
-    worktrees: Option<PathBuf>,
-    /// Branch new task branches start from.
-    #[arg(long, default_value = "HEAD")]
-    base: String,
-    /// Process at most one task and exit.
-    #[arg(long)]
-    once: bool,
-    /// Seconds between polls when there is nothing to do.
-    #[arg(long, default_value_t = 120)]
-    interval: u64,
-    /// Claude Code binary.
-    #[arg(long, default_value = "claude")]
-    claude: String,
-    /// Permission mode passed to claude (acceptEdits, bypassPermissions, …).
-    /// With acceptEdits, allow the commands it needs in the repo's .claude/settings.json.
-    #[arg(long, default_value = "acceptEdits")]
-    permission_mode: String,
-    /// Extra arguments for claude (repeatable).
-    #[arg(long = "claude-arg")]
-    claude_args: Vec<String>,
+    acp: Vec<String>,
+    worktrees: PathBuf,
+    model: String,
+    projects: HashMap<String, Project>,
+}
+
+const EXAMPLE: &str = r#"# ~/.config/harnessr/worker.toml
+# name = "mirotower"                 # default: hostname
+# remote = "ssh server harness"      # how to reach the harness server
+# acp = ["npx", "-y", "@zed-industries/claude-agent-acp"]   # default: Zed's installed adapter if present
+# worktrees = "~/harnessr-worktrees"  # git worktrees for task branches
+# model = "default"                  # default model for new sessions (default, opus, sonnet, haiku, fable, …)
+
+[projects]
+# slug = path of the checkout on this machine (cloned from the project's repo URL if missing)
+harness-remote = "~/git/harness-remote"
+# shop = { path = "~/git/eshop", auto = true }   # auto: run ⚡ tasks autonomously
+"#;
+
+fn expand(p: &str) -> PathBuf {
+    match p.strip_prefix("~/") {
+        Some(rest) => home().join(rest),
+        None if p == "~" => home(),
+        None => PathBuf::from(p),
+    }
+}
+
+fn home() -> PathBuf {
+    std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/"))
+}
+
+/// Zed's installed claude-agent-acp (newest version), else npx.
+fn default_acp() -> Vec<String> {
+    let zed = home().join(".local/share/zed/external_agents");
+    // Newer Zed: self-contained binary in registry/claude-acp/v_<version>_<hash>/claude-agent-acp
+    let mut bins: Vec<(Vec<u64>, PathBuf)> = std::fs::read_dir(zed.join("registry/claude-acp"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let ver = name.strip_prefix("v_")?.split('_').next()?.to_string();
+            let v: Vec<u64> = ver.split('.').map(|x| x.parse().ok()).collect::<Option<_>>()?;
+            let bin = e.path().join("claude-agent-acp");
+            bin.is_file().then_some((v, bin))
+        })
+        .collect();
+    bins.sort();
+    if let Some((_, bin)) = bins.pop() {
+        return vec![bin.to_string_lossy().into_owned()];
+    }
+    // Older Zed: node package
+    let mut versions: Vec<(Vec<u64>, PathBuf)> = std::fs::read_dir(zed.join("claude-agent-acp"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let v: Vec<u64> = e.file_name().to_string_lossy().split('.').map(|x| x.parse().ok()).collect::<Option<_>>()?;
+            let entry = e.path().join("node_modules/@zed-industries/claude-agent-acp/dist/index.js");
+            entry.exists().then_some((v, entry))
+        })
+        .collect();
+    versions.sort();
+    match versions.pop() {
+        Some((_, entry)) => vec!["node".into(), entry.to_string_lossy().into_owned()],
+        None => vec!["npx".into(), "-y".into(), "@zed-industries/claude-agent-acp".into()],
+    }
+}
+
+/// ~/.config/harnessr (or $XDG_CONFIG_HOME/harnessr)
+pub fn config_dir() -> PathBuf {
+    std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).unwrap_or_else(|| home().join(".config")).join("harnessr")
+}
+
+/// Projects registered with `harnessr init` (machine-managed; worker.toml [projects] wins on conflicts).
+pub fn registry_path() -> PathBuf {
+    config_dir().join("projects.toml")
+}
+
+fn parse_projects(map: HashMap<String, ProjectEntry>) -> HashMap<String, Project> {
+    map.into_iter()
+        .map(|(slug, e)| {
+            let (path, auto) = match e {
+                ProjectEntry::Path(p) => (p, false),
+                ProjectEntry::Full { path, auto } => (path, auto),
+            };
+            (slug, Project { path: expand(&path), auto })
+        })
+        .collect()
+}
+
+/// Projects from the registry + worker.toml.
+fn load_projects(cfg_path: &Path) -> Result<HashMap<String, Project>> {
+    let mut all = HashMap::new();
+    if let Ok(text) = std::fs::read_to_string(registry_path()) {
+        let m: HashMap<String, ProjectEntry> = toml::from_str(&text).with_context(|| format!("invalid {}", registry_path().display()))?;
+        all.extend(parse_projects(m));
+    }
+    if let Ok(text) = std::fs::read_to_string(cfg_path) {
+        let f: FileConfig = toml::from_str(&text).with_context(|| format!("invalid {}", cfg_path.display()))?;
+        all.extend(parse_projects(f.projects));
+    }
+    Ok(all)
+}
+
+/// Remote command (e.g. "ssh server harness") from worker.toml, for `harnessr init`.
+pub fn remote_from_config() -> String {
+    std::fs::read_to_string(config_dir().join("worker.toml"))
+        .ok()
+        .and_then(|t| toml::from_str::<FileConfig>(&t).ok())
+        .and_then(|f| f.remote)
+        .unwrap_or_else(|| "ssh server harness".into())
+}
+
+/// Adds or updates `slug = "path"` in the registry. Returns false if it was already there.
+pub fn register_project(slug: &str, path: &Path) -> Result<bool> {
+    let reg = registry_path();
+    let mut m: std::collections::BTreeMap<String, toml::Value> =
+        std::fs::read_to_string(&reg).ok().map(|t| toml::from_str(&t)).transpose().with_context(|| format!("invalid {}", reg.display()))?.unwrap_or_default();
+    let p = path.to_string_lossy().to_string();
+    let same = match m.get(slug) {
+        Some(toml::Value::String(s)) => *s == p,
+        Some(toml::Value::Table(t)) => t.get("path").and_then(|v| v.as_str()) == Some(p.as_str()),
+        _ => false,
+    };
+    if same {
+        return Ok(false);
+    }
+    match m.get_mut(slug) {
+        Some(toml::Value::Table(t)) => {
+            t.insert("path".into(), toml::Value::String(p));
+        }
+        _ => {
+            m.insert(slug.to_string(), toml::Value::String(p));
+        }
+    }
+    std::fs::create_dir_all(config_dir())?;
+    let body = toml::to_string(&m)?;
+    std::fs::write(&reg, format!("# Managed by `harnessr init` (slug = checkout path on this machine). Use worker.toml for manual entries.\n{body}"))?;
+    Ok(true)
+}
+
+fn load_config(path: &Path) -> Result<Config> {
+    let text = if path.exists() { std::fs::read_to_string(path).with_context(|| format!("cannot read {}", path.display()))? } else { String::new() };
+    let f: FileConfig = toml::from_str(&text).with_context(|| format!("invalid {}", path.display()))?;
+    Ok(Config {
+        name: f.name.unwrap_or_else(hostname),
+        remote: f.remote.unwrap_or_else(|| "ssh server harness".into()),
+        acp: f.acp.filter(|a| !a.is_empty()).unwrap_or_else(default_acp),
+        worktrees: expand(&f.worktrees.unwrap_or_else(|| "~/harnessr-worktrees".into())),
+        model: f.model.filter(|m| !m.is_empty()).unwrap_or_else(|| "default".into()),
+        projects: load_projects(path)?,
+    })
+}
+
+struct Session {
+    acp: Arc<Acp>,
+    acp_id: String,
+    cwd: PathBuf,
+    running: AtomicUsize,
+    events: mpsc::UnboundedSender<Value>,
+}
+
+struct State {
+    cfg: Config,
+    /// Current projects (reloaded when worker.toml / projects.toml change).
+    projects: Mutex<HashMap<String, Project>>,
+    out: mpsc::UnboundedSender<String>,
+    sessions: Mutex<HashMap<String, Arc<Session>>>,
 }
 
 pub async fn run(args: WorkerArgs) -> Result<()> {
-    let repo = std::fs::canonicalize(&args.repo).with_context(|| format!("repo {}", args.repo.display()))?;
-    let project = match &args.project {
-        Some(p) => p.clone(),
-        None => std::fs::read_to_string(repo.join(".harness"))
-            .ok()
-            .and_then(|s| s.lines().next().map(|l| l.trim().to_string()))
-            .filter(|s| !s.is_empty())
-            .context("no --project given and no .harness file in the repo")?,
-    };
-    let agent = args.agent.clone().unwrap_or_else(|| format!("{}-worker", hostname()));
-    let worktrees = args.worktrees.clone().unwrap_or_else(|| {
-        let name = repo.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        repo.parent().unwrap_or(Path::new("/tmp")).join(format!("{name}-worktrees"))
-    });
-    eprintln!("worker {agent}: project {project}, repo {}, worktrees {}", repo.display(), worktrees.display());
+    if args.example {
+        print!("{EXAMPLE}");
+        return Ok(());
+    }
+    let path = args.config.unwrap_or_else(|| config_dir().join("worker.toml"));
+    let cfg = load_config(&path)?;
+    eprintln!("harnessr worker '{}' → {}  (agent: {})", cfg.name, cfg.remote, cfg.acp.join(" "));
+    for (slug, p) in &cfg.projects {
+        eprintln!("  {slug}: {}{}", p.path.display(), if p.auto { "  ⚡auto" } else { "" });
+    }
+    let (out_tx, out_rx) = mpsc::unbounded_channel::<String>();
+    if cfg.projects.is_empty() {
+        eprintln!("  no projects yet — run `harnessr init` in a project folder");
+    }
+    let projects = Mutex::new(cfg.projects.clone());
+    let state = Arc::new(State { cfg, projects, out: out_tx, sessions: Mutex::new(HashMap::new()) });
+    let out_rx = Arc::new(tokio::sync::Mutex::new(out_rx));
+    tokio::spawn(watch_projects(state.clone(), path.clone()));
 
+    let mut backoff = 2;
     loop {
-        let out = remote(&args.remote, &["task", "claim-next", "--project", &project, "--agent", &agent, "--auto-only"])?;
-        let task: Value = serde_json::from_str(out.trim()).with_context(|| format!("unexpected claim output: {out}"))?;
-        if task.is_null() {
-            if args.once {
-                eprintln!("nothing to do");
-                return Ok(());
-            }
-            tokio::time::sleep(std::time::Duration::from_secs(args.interval)).await;
-            continue;
+        let started = std::time::Instant::now();
+        if let Err(e) = connect(&state, &out_rx).await {
+            eprintln!("link: {e:#}");
         }
-        let id = task["id"].as_i64().context("task without id")?;
-        let title = task["title"].as_str().unwrap_or("").to_string();
-        eprintln!("→ claimed #{id} {title}");
-
-        if let Err(e) = work_on(&args, &repo, &worktrees, &project, &agent, id, &title) {
-            eprintln!("task #{id} failed: {e:#}");
-            let _ = remote(&args.remote, &["task", "release", &id.to_string(), "--agent", &agent, "--reason", &format!("worker error: {e:#}")]);
+        if started.elapsed() > Duration::from_secs(60) {
+            backoff = 2;
         }
-        if args.once {
-            return Ok(());
-        }
+        eprintln!("link down, reconnecting in {backoff}s");
+        tokio::time::sleep(Duration::from_secs(backoff)).await;
+        backoff = (backoff * 2).min(60);
     }
 }
 
-fn work_on(args: &WorkerArgs, repo: &Path, worktrees: &Path, project: &str, agent: &str, id: i64, title: &str) -> Result<()> {
-    let branch = crate::mcp::branch_name(id, title);
-    let dir = worktrees.join(format!("task-{id}"));
-    std::fs::create_dir_all(worktrees)?;
-    if !dir.exists() {
-        let exists = Command::new("git").arg("-C").arg(repo).args(["rev-parse", "--verify", "--quiet", &branch]).output()?.status.success();
-        let mut git = Command::new("git");
-        git.arg("-C").arg(repo).args(["worktree", "add"]);
-        if exists {
-            git.arg(&dir).arg(&branch);
-        } else {
-            git.arg("-b").arg(&branch).arg(&dir).arg(&args.base);
-        }
-        let st = git.status()?;
-        if !st.success() {
-            bail!("git worktree add failed");
-        }
+async fn connect(state: &Arc<State>, out_rx: &Arc<tokio::sync::Mutex<mpsc::UnboundedReceiver<String>>>) -> Result<()> {
+    let parts: Vec<&str> = state.cfg.remote.split_whitespace().collect();
+    let (prog, args) = parts.split_first().ok_or_else(|| anyhow!("empty remote"))?;
+    let mut cmd = Command::new(prog);
+    if Path::new(prog).file_name().is_some_and(|n| n == "ssh") {
+        // Never prompt for a password; detect dead links.
+        cmd.args(["-o", "BatchMode=yes", "-o", "ServerAliveInterval=30", "-o", "ServerAliveCountMax=3"]);
     }
+    cmd.args(args);
+    let mut child = cmd
+        .arg("worker-link")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .context("starting ssh")?;
+    let mut stdin = child.stdin.take().unwrap();
+    let stdout = child.stdout.take().unwrap();
 
-    let parts: Vec<&str> = args.remote.split_whitespace().collect();
-    let mut mcp_args: Vec<String> = parts[1..].iter().map(|s| s.to_string()).collect();
-    mcp_args.extend(["mcp".into(), "--agent".into(), agent.into()]);
-    let mcp_config = json!({"mcpServers": {"harness": {"command": parts[0], "args": mcp_args}}}).to_string();
+    let sessions: Vec<String> = state.sessions.lock().unwrap().keys().cloned().collect();
+    let projects = projects_json(state);
+    let hello = json!({"type": "hello", "name": state.cfg.name, "hostname": hostname(), "version": env!("CARGO_PKG_VERSION"), "projects": projects, "sessions": sessions});
+    stdin.write_all(format!("{hello}\n").as_bytes()).await?;
+    stdin.flush().await?;
 
-    let prompt = format!(
-        "You are an autonomous worker agent ({agent}) working without a human present.\n\
-         Project: {project}. Your task is #{id} \"{title}\"; it is already claimed for you and you are in a git worktree on branch {branch}.\n\
-         1. Call get_context(project=\"{project}\") and get_task(task_id={id}); view every image attachment.\n\
-         2. Implement the task. Follow the project memory (decisions, conventions, gotchas). Post progress, check criteria, commit on this branch and link_commit.\n\
-         3. For UI work take screenshots and upload them: {remote} upload --task {id} --name shot.png --caption \"...\" < shot.png\n\
-         4. If you need a human decision: ask_question, then write_handoff and stop (do not wait).\n\
-         5. When done: finish_task with a summary and how to verify, then write_handoff.\n\
-         Record new lasting decisions/gotchas with add_memory.",
-        remote = args.remote
-    );
-
-    let mut cmd = Command::new(&args.claude);
-    cmd.current_dir(&dir)
-        .args(["-p", &prompt, "--output-format", "json", "--permission-mode", &args.permission_mode, "--mcp-config", &mcp_config])
-        .args(&args.claude_args);
-    eprintln!("  running {} in {}", args.claude, dir.display());
-    let out = cmd.output().context("starting claude")?;
-    if !out.stderr.is_empty() {
-        eprintln!("{}", String::from_utf8_lossy(&out.stderr));
-    }
-
-    // Record usage reported by claude's JSON result.
-    if let Ok(v) = serde_json::from_slice::<Value>(&out.stdout) {
-        let u = &v["usage"];
-        let input = u["input_tokens"].as_i64().unwrap_or(0) + u["cache_read_input_tokens"].as_i64().unwrap_or(0) + u["cache_creation_input_tokens"].as_i64().unwrap_or(0);
-        let output = u["output_tokens"].as_i64().unwrap_or(0);
-        let cost = v["total_cost_usd"].as_f64().unwrap_or(0.0);
-        let _ = remote(
-            &args.remote,
-            &["task", "usage", &id.to_string(), "--agent", agent, "--input", &input.to_string(), "--output", &output.to_string(), "--cost", &cost.to_string()],
-        );
-        if let Some(r) = v["result"].as_str() {
-            eprintln!("  claude: {}", r.chars().take(400).collect::<String>());
+    let rx = out_rx.clone();
+    let writer = tokio::spawn(async move {
+        let mut rx = rx.lock().await;
+        while let Some(line) = rx.recv().await {
+            if stdin.write_all(line.as_bytes()).await.is_err() || stdin.write_all(b"\n").await.is_err() || stdin.flush().await.is_err() {
+                break;
+            }
         }
-    }
+    });
 
-    // If the session ended while still holding the task, give it back.
-    let detail: Value = serde_json::from_str(&remote(&args.remote, &["task", "show", &id.to_string()])?)?;
-    let t = &detail["task"];
-    if t["status"] == "in_progress" && t["assignee"] == agent {
-        remote(&args.remote, &["task", "release", &id.to_string(), "--agent", agent, "--reason", "worker session ended without finishing"])?;
-        eprintln!("  #{id} released (not finished)");
-    } else {
-        eprintln!("  #{id} → {}", t["status"].as_str().unwrap_or("?"));
+    let mut lines = BufReader::new(stdout).lines();
+    let mut connected = false;
+    // The server pings every 30 s; silence means a dead link (e.g. server restarted).
+    let res: Result<()> = async {
+    while let Some(line) = tokio::time::timeout(Duration::from_secs(95), lines.next_line()).await.map_err(|_| anyhow!("no ping from server for 95 s"))?? {
+        let Ok(msg) = serde_json::from_str::<Value>(&line) else { continue };
+        match msg["type"].as_str().unwrap_or("") {
+            "welcome" => {
+                if !connected {
+                    eprintln!("connected");
+                    connected = true;
+                }
+                let st = state.clone();
+                tokio::spawn(async move { clone_missing(&st, &msg["projects"]).await });
+            }
+            "ping" => {
+                let _ = state.out.send(r#"{"type":"pong"}"#.into());
+            }
+            "request" => {
+                let st = state.clone();
+                tokio::spawn(async move {
+                    let id = msg["id"].clone();
+                    let method = msg["method"].as_str().unwrap_or("").to_string();
+                    let reply = match handle(&st, &method, &msg["params"]).await {
+                        Ok(data) => json!({"type": "response", "id": id, "ok": true, "data": data}),
+                        Err(e) => json!({"type": "response", "id": id, "ok": false, "error": format!("{e:#}")}),
+                    };
+                    let _ = st.out.send(reply.to_string());
+                });
+            }
+            _ => {}
+        }
     }
     Ok(())
+    }
+    .await;
+    writer.abort();
+    let _ = child.kill().await;
+    if !connected {
+        bail!("server closed the link (is `harness` installed on the server and reachable with `{}`?)", state.cfg.remote);
+    }
+    res
 }
 
-fn remote(remote: &str, args: &[&str]) -> Result<String> {
-    let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
-    let out = remote_command(remote, &args).output().with_context(|| format!("running {remote}"))?;
-    if !out.status.success() {
-        bail!("{remote} {} failed: {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim());
+fn projects_json(state: &State) -> Vec<Value> {
+    let mut v: Vec<Value> = state
+        .projects
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(slug, p)| json!({"slug": slug, "path": p.path, "auto": p.auto, "exists": p.path.exists()}))
+        .collect();
+    v.sort_by(|a, b| a["slug"].as_str().cmp(&b["slug"].as_str()));
+    v
+}
+
+/// Picks up `harnessr init` / edits of worker.toml without a restart (running sessions stay alive).
+async fn watch_projects(state: Arc<State>, cfg_path: PathBuf) {
+    let stamp = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+    let mut last = (stamp(&cfg_path), stamp(&registry_path()));
+    loop {
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        let now = (stamp(&cfg_path), stamp(&registry_path()));
+        if now == last {
+            continue;
+        }
+        last = now;
+        match load_projects(&cfg_path) {
+            Ok(p) => {
+                let changed = {
+                    let mut cur = state.projects.lock().unwrap();
+                    let differs = cur.len() != p.len() || p.iter().any(|(k, v)| cur.get(k).is_none_or(|c| c.path != v.path || c.auto != v.auto));
+                    *cur = p;
+                    differs
+                };
+                if changed {
+                    eprintln!("projects reloaded:");
+                    for (slug, p) in state.projects.lock().unwrap().iter() {
+                        eprintln!("  {slug}: {}{}", p.path.display(), if p.auto { "  ⚡auto" } else { "" });
+                    }
+                    let _ = state.out.send(json!({"type": "projects", "projects": projects_json(&state)}).to_string());
+                }
+            }
+            Err(e) => eprintln!("projects not reloaded: {e:#}"),
+        }
     }
-    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+async fn clone_missing(state: &State, repos: &Value) {
+    let projects = state.projects.lock().unwrap().clone();
+    for (slug, p) in &projects {
+        if p.path.exists() {
+            continue;
+        }
+        let url = repos[slug]["repo_url"].as_str().unwrap_or("");
+        if url.is_empty() {
+            eprintln!("project {slug}: {} does not exist and the project has no repo URL", p.path.display());
+            continue;
+        }
+        eprintln!("project {slug}: cloning {url} → {}", p.path.display());
+        if let Some(parent) = p.path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        match git(Path::new("/"), &["clone", url, &p.path.to_string_lossy()]).await {
+            Ok(_) => eprintln!("project {slug}: cloned"),
+            Err(e) => eprintln!("project {slug}: clone failed: {e:#}"),
+        }
+    }
+}
+
+// ------------------------------------------------------------------ requests
+
+async fn handle(st: &Arc<State>, method: &str, p: &Value) -> Result<Value> {
+    match method {
+        "session.start" => session_start(st, p).await,
+        "session.prompt" => {
+            let s = session(st, p)?;
+            let text = p["text"].as_str().filter(|t| !t.trim().is_empty()).ok_or_else(|| anyhow!("empty prompt"))?;
+            prompt(&s, text.to_string());
+            Ok(json!({}))
+        }
+        "session.permission" => {
+            let s = session(st, p)?;
+            s.acp.resolve_permission(p["request_id"].as_str().unwrap_or(""), p["option_id"].as_str()).await?;
+            Ok(json!({}))
+        }
+        "session.cancel" => {
+            let s = session(st, p)?;
+            s.acp.cancel_permissions().await;
+            s.acp.notify("session/cancel", json!({"sessionId": s.acp_id})).await?;
+            Ok(json!({}))
+        }
+        "session.mode" => {
+            let s = session(st, p)?;
+            s.acp.request("session/set_mode", json!({"sessionId": s.acp_id, "modeId": p["mode"]})).await?;
+            let _ = s.events.send(json!({"kind": "status", "status": status_of(&s), "mode": p["mode"]}));
+            Ok(json!({}))
+        }
+        "session.model" => {
+            let s = session(st, p)?;
+            s.acp.request("session/set_config_option", json!({"sessionId": s.acp_id, "configId": "model", "value": p["model"]})).await?;
+            let _ = s.events.send(json!({"kind": "status", "status": status_of(&s), "model": p["model"]}));
+            Ok(json!({}))
+        }
+        "session.stop" => {
+            let id = p["session_id"].as_str().unwrap_or("");
+            let s = st.sessions.lock().unwrap().remove(id);
+            if let Some(s) = s {
+                s.acp.cancel_permissions().await;
+                s.acp.kill().await;
+                let _ = s.events.send(json!({"kind": "status", "status": "ended"}));
+            }
+            Ok(json!({}))
+        }
+        "fs.tree" => {
+            let root = root(st, p)?;
+            fs_tree(&root).await
+        }
+        "fs.read" => {
+            let root = root(st, p)?;
+            let path = safe_join(&root, p["path"].as_str().unwrap_or(""))?;
+            let meta = tokio::fs::metadata(&path).await.with_context(|| format!("{}", path.display()))?;
+            const MAX: u64 = 20 * 1024 * 1024;
+            if meta.len() > MAX {
+                bail!("file is too large to show ({} MB)", meta.len() / 1024 / 1024);
+            }
+            let data = tokio::fs::read(&path).await?;
+            let binary = data.iter().take(8000).any(|b| *b == 0) || std::str::from_utf8(&data).is_err();
+            Ok(json!({"size": data.len(), "binary": binary, "data": base64::engine::general_purpose::STANDARD.encode(&data)}))
+        }
+        "git.status" => {
+            let root = root(st, p)?;
+            git_status(&root).await
+        }
+        "git.diff" => {
+            let root = root(st, p)?;
+            git_diff(&root, p["path"].as_str()).await
+        }
+        "git.log" => {
+            let root = root(st, p)?;
+            let out = git(&root, &["log", "-n", "40", "--pretty=format:%H%x1f%h%x1f%an%x1f%ar%x1f%s"]).await.unwrap_or_default();
+            let commits: Vec<Value> = out
+                .lines()
+                .map(|l| {
+                    let f: Vec<&str> = l.split('\x1f').collect();
+                    json!({"sha": f.first(), "short": f.get(1), "author": f.get(2), "when": f.get(3), "subject": f.get(4)})
+                })
+                .collect();
+            Ok(json!({"commits": commits}))
+        }
+        "git.commit" => {
+            let root = root(st, p)?;
+            let msg = p["message"].as_str().filter(|m| !m.trim().is_empty()).ok_or_else(|| anyhow!("commit message is empty"))?;
+            git(&root, &["add", "-A"]).await?;
+            let out = git(&root, &["commit", "-m", msg]).await?;
+            let sha = git(&root, &["rev-parse", "HEAD"]).await?.trim().to_string();
+            Ok(json!({"output": out, "sha": sha}))
+        }
+        "git.push" => {
+            let root = root(st, p)?;
+            let out = git(&root, &["push", "-u", "origin", "HEAD"]).await?;
+            Ok(json!({"output": out}))
+        }
+        _ => bail!("unknown method {method}"),
+    }
+}
+
+fn session(st: &State, p: &Value) -> Result<Arc<Session>> {
+    let id = p["session_id"].as_str().unwrap_or("");
+    st.sessions.lock().unwrap().get(id).cloned().ok_or_else(|| anyhow!("session is not running on this worker"))
+}
+
+fn status_of(s: &Session) -> &'static str {
+    if s.running.load(Ordering::SeqCst) > 0 { "running" } else { "idle" }
+}
+
+fn project(st: &State, slug: &str) -> Result<Project> {
+    st.projects.lock().unwrap().get(slug).cloned().ok_or_else(|| anyhow!("project '{slug}' is not registered on this worker (run `harnessr init` in its folder)"))
+}
+
+/// Resolves the browse root: "repo", "session:<id>" or "worktree:<task id>".
+fn root(st: &State, p: &Value) -> Result<PathBuf> {
+    let slug = p["project"].as_str().unwrap_or("");
+    let r = p["root"].as_str().unwrap_or("repo");
+    let path = if let Some(id) = r.strip_prefix("session:") {
+        st.sessions.lock().unwrap().get(id).map(|s| s.cwd.clone()).ok_or_else(|| anyhow!("session is not running on this worker"))?
+    } else if let Some(task) = r.strip_prefix("worktree:") {
+        let task: i64 = task.parse().context("bad task id")?;
+        st.cfg.worktrees.join(slug).join(format!("task-{task}"))
+    } else {
+        project(st, slug)?.path.clone()
+    };
+    if !path.exists() {
+        bail!("{} does not exist on this machine", path.display());
+    }
+    Ok(path)
+}
+
+/// Joins a relative path to root, refusing anything that escapes it.
+fn safe_join(root: &Path, rel: &str) -> Result<PathBuf> {
+    let rel = Path::new(rel);
+    if rel.is_absolute() || rel.components().any(|c| matches!(c, Component::ParentDir | Component::Prefix(_))) {
+        bail!("invalid path");
+    }
+    let root = root.canonicalize()?;
+    let full = root.join(rel).canonicalize().context("file not found")?;
+    if !full.starts_with(&root) {
+        bail!("path escapes the project");
+    }
+    Ok(full)
+}
+
+// ------------------------------------------------------------------ sessions
+
+async fn session_start(st: &Arc<State>, p: &Value) -> Result<Value> {
+    let sid = p["session_id"].as_str().ok_or_else(|| anyhow!("missing session_id"))?.to_string();
+    let slug = p["project"].as_str().unwrap_or("").to_string();
+    let proj = project(st, &slug)?;
+    if !proj.path.exists() {
+        bail!("{} does not exist on {}", proj.path.display(), st.cfg.name);
+    }
+
+    // Events of this session: coalesce streamed text chunks, then forward to the server.
+    let (ev_tx, mut ev_rx) = mpsc::unbounded_channel::<Value>();
+    let out = st.out.clone();
+    let sid2 = sid.clone();
+    tokio::spawn(async move {
+        let send = |ev: Value| {
+            let _ = out.send(json!({"type": "event", "session": sid2, "event": ev}).to_string());
+        };
+        let mut buf: Option<(String, String)> = None; // (sessionUpdate kind, text)
+        loop {
+            let flush_at = tokio::time::sleep(Duration::from_millis(150));
+            tokio::select! {
+                ev = ev_rx.recv() => {
+                    let Some(ev) = ev else { break };
+                    let kind = ev["update"]["sessionUpdate"].as_str().unwrap_or("");
+                    let chunk = ev["kind"] == "update" && matches!(kind, "agent_message_chunk" | "agent_thought_chunk") && ev["update"]["content"]["type"] == "text";
+                    if chunk {
+                        let text = ev["update"]["content"]["text"].as_str().unwrap_or("");
+                        match &mut buf {
+                            Some((k, t)) if k == kind => t.push_str(text),
+                            _ => {
+                                if let Some((k, t)) = buf.take() { send(chunk_event(&k, &t)); }
+                                buf = Some((kind.to_string(), text.to_string()));
+                            }
+                        }
+                    } else {
+                        if let Some((k, t)) = buf.take() { send(chunk_event(&k, &t)); }
+                        send(ev);
+                    }
+                }
+                _ = flush_at, if buf.is_some() => {
+                    if let Some((k, t)) = buf.take() { send(chunk_event(&k, &t)); }
+                }
+            }
+        }
+        if let Some((k, t)) = buf.take() {
+            send(chunk_event(&k, &t));
+        }
+    });
+
+    let res = start_inner(st, &sid, &slug, &proj, p, ev_tx.clone()).await;
+    if let Err(e) = &res {
+        let _ = ev_tx.send(json!({"kind": "status", "status": "error", "error": format!("{e:#}")}));
+    }
+    res
+}
+
+fn chunk_event(kind: &str, text: &str) -> Value {
+    json!({"kind": "update", "update": {"sessionUpdate": kind, "content": {"type": "text", "text": text}}})
+}
+
+async fn start_inner(st: &Arc<State>, sid: &str, slug: &str, proj: &Project, p: &Value, events: mpsc::UnboundedSender<Value>) -> Result<Value> {
+    let _ = events.send(json!({"kind": "status", "status": "starting"}));
+    let cwd = match (p["worktree"].as_bool().unwrap_or(false), p["task_id"].as_i64()) {
+        (true, Some(task)) => {
+            let dir = st.cfg.worktrees.join(slug).join(format!("task-{task}"));
+            if !dir.exists() {
+                std::fs::create_dir_all(dir.parent().unwrap())?;
+                let branch = p["branch"].as_str().map(String::from).unwrap_or_else(|| format!("task/{task}"));
+                let exists = git(&proj.path, &["rev-parse", "--verify", "--quiet", &branch]).await.is_ok();
+                let d = dir.to_string_lossy().into_owned();
+                if exists {
+                    git(&proj.path, &["worktree", "add", &d, &branch]).await?;
+                } else {
+                    git(&proj.path, &["worktree", "add", "-b", &branch, &d]).await?;
+                }
+            }
+            dir
+        }
+        _ => proj.path.clone(),
+    };
+    let branch = git(&cwd, &["rev-parse", "--abbrev-ref", "HEAD"]).await.map(|b| b.trim().to_string()).unwrap_or_default();
+
+    // Zed updates replace its versioned adapter directory: look it up again if the path is gone.
+    let stale = st.cfg.acp.iter().any(|a| a.starts_with('/') && !Path::new(a).exists());
+    let cmd = if stale { default_acp() } else { st.cfg.acp.clone() };
+    let acp = Acp::spawn(&cmd, &cwd, events.clone()).await?;
+    acp.request(
+        "initialize",
+        json!({"protocolVersion": 1, "clientCapabilities": {"fs": {"readTextFile": false, "writeTextFile": false}, "terminal": false},
+               "clientInfo": {"name": "harness", "version": env!("CARGO_PKG_VERSION")}}),
+    )
+    .await?;
+    let parts: Vec<String> = st.cfg.remote.split_whitespace().map(String::from).collect();
+    let mut mcp_args: Vec<String> = parts[1..].to_vec();
+    mcp_args.extend(["mcp".into(), "--agent".into(), st.cfg.name.clone()]);
+    let new = acp
+        .request("session/new", json!({"cwd": cwd, "mcpServers": [{"name": "harness", "command": parts[0], "args": mcp_args, "env": []}]}))
+        .await?;
+    let acp_id = new["sessionId"].as_str().ok_or_else(|| anyhow!("agent returned no sessionId"))?.to_string();
+    let modes = new["modes"].clone();
+    let mut mode = modes["currentModeId"].as_str().unwrap_or("default").to_string();
+    if let Some(want) = p["mode"].as_str().filter(|m| *m != mode) {
+        let available = modes["availableModes"].as_array().is_some_and(|a| a.iter().any(|m| m["id"] == want));
+        if available {
+            acp.request("session/set_mode", json!({"sessionId": acp_id, "modeId": want})).await?;
+            mode = want.to_string();
+        }
+    }
+    // Model: always set explicitly, so a stale `model` in ~/.claude/settings.json cannot break the session.
+    let mut models = json!([]);
+    let mut model = String::new();
+    if let Some(opt) = new["configOptions"].as_array().and_then(|a| a.iter().find(|o| o["id"] == "model")) {
+        models = json!(opt["options"].as_array().map(|o| o.iter().map(|x| json!({"id": x["value"], "name": x["name"], "description": x["description"]})).collect::<Vec<_>>()).unwrap_or_default());
+        model = opt["currentValue"].as_str().unwrap_or("").to_string();
+        let want = p["model"].as_str().filter(|m| !m.is_empty()).unwrap_or(&st.cfg.model).to_string();
+        let available = opt["options"].as_array().is_some_and(|a| a.iter().any(|o| o["value"] == want.as_str()));
+        if available && want != model {
+            acp.request("session/set_config_option", json!({"sessionId": acp_id, "configId": "model", "value": want})).await?;
+            model = want;
+        }
+    }
+    let s = Arc::new(Session { acp, acp_id, cwd: cwd.clone(), running: AtomicUsize::new(0), events: events.clone() });
+    st.sessions.lock().unwrap().insert(sid.to_string(), s.clone());
+    let _ = events.send(json!({"kind": "status", "status": "idle", "cwd": cwd, "branch": branch, "mode": mode, "modes": modes["availableModes"], "model": model, "models": models, "agent_session_id": s.acp_id}));
+    if let Some(text) = p["prompt"].as_str().filter(|t| !t.trim().is_empty()) {
+        prompt(&s, text.to_string());
+    }
+    Ok(json!({"cwd": cwd, "branch": branch}))
+}
+
+fn prompt(s: &Arc<Session>, text: String) {
+    let _ = s.events.send(json!({"kind": "user", "text": text}));
+    s.running.fetch_add(1, Ordering::SeqCst);
+    let _ = s.events.send(json!({"kind": "status", "status": "running"}));
+    let s = s.clone();
+    tokio::spawn(async move {
+        let r = s.acp.request("session/prompt", json!({"sessionId": s.acp_id, "prompt": [{"type": "text", "text": text}]})).await;
+        let left = s.running.fetch_sub(1, Ordering::SeqCst) - 1;
+        match r {
+            Ok(v) => {
+                let _ = s.events.send(json!({"kind": "turn_end", "stopReason": v["stopReason"]}));
+            }
+            Err(e) => {
+                let _ = s.events.send(json!({"kind": "error", "message": format!("{e:#}")}));
+            }
+        }
+        if left == 0 {
+            let _ = s.events.send(json!({"kind": "status", "status": "idle"}));
+        }
+    });
+}
+
+// ----------------------------------------------------------------------- git
+
+async fn git(dir: &Path, args: &[&str]) -> Result<String> {
+    let out = Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_SSH_COMMAND", "ssh -o BatchMode=yes")
+        .output()
+        .await
+        .context("running git")?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        let msg = if err.trim().is_empty() { String::from_utf8_lossy(&out.stdout).into_owned() } else { err.into_owned() };
+        bail!("git {}: {}", args.first().unwrap_or(&""), msg.trim());
+    }
+    let mut s = String::from_utf8_lossy(&out.stdout).into_owned();
+    if !out.stderr.is_empty() && matches!(args.first(), Some(&"push") | Some(&"commit")) {
+        s.push_str(&String::from_utf8_lossy(&out.stderr));
+    }
+    Ok(s)
+}
+
+async fn fs_tree(root: &Path) -> Result<Value> {
+    const LIMIT: usize = 30000;
+    let files: Vec<String> = match git(root, &["ls-files", "-z", "-co", "--exclude-standard"]).await {
+        Ok(out) => out.split('\0').filter(|s| !s.is_empty()).map(String::from).collect(),
+        Err(_) => {
+            // Not a git repo: plain walk without the usual heavy directories.
+            let mut v = Vec::new();
+            let mut stack = vec![root.to_path_buf()];
+            while let Some(dir) = stack.pop() {
+                for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+                    let name = e.file_name().to_string_lossy().into_owned();
+                    if matches!(name.as_str(), ".git" | "target" | "node_modules") {
+                        continue;
+                    }
+                    let path = e.path();
+                    if path.is_dir() {
+                        stack.push(path);
+                    } else if let Ok(rel) = path.strip_prefix(root) {
+                        v.push(rel.to_string_lossy().into_owned());
+                    }
+                    if v.len() > LIMIT {
+                        break;
+                    }
+                }
+            }
+            v
+        }
+    };
+    let mut files: Vec<String> = files.into_iter().filter(|f| root.join(f).exists()).collect();
+    files.sort();
+    let truncated = files.len() > LIMIT;
+    files.truncate(LIMIT);
+    Ok(json!({"files": files, "truncated": truncated}))
+}
+
+async fn git_status(root: &Path) -> Result<Value> {
+    let branch = git(root, &["rev-parse", "--abbrev-ref", "HEAD"]).await.map(|b| b.trim().to_string()).unwrap_or_default();
+    let (mut ahead, mut behind) = (Value::Null, Value::Null);
+    if let Ok(c) = git(root, &["rev-list", "--left-right", "--count", "@{u}...HEAD"]).await {
+        let n: Vec<i64> = c.split_whitespace().filter_map(|x| x.parse().ok()).collect();
+        if n.len() == 2 {
+            behind = json!(n[0]);
+            ahead = json!(n[1]);
+        }
+    }
+    let out = git(root, &["status", "--porcelain=v1", "-uall", "-z"]).await?;
+    let mut files = Vec::new();
+    let mut it = out.split('\0').filter(|s| !s.is_empty());
+    while let Some(entry) = it.next() {
+        if entry.len() < 4 {
+            continue;
+        }
+        let (xy, path) = entry.split_at(2);
+        let path = &path[1..];
+        let x = &xy[..1];
+        if x == "R" || x == "C" {
+            it.next(); // original path
+        }
+        files.push(json!({"path": path, "x": x, "y": &xy[1..]}));
+    }
+    Ok(json!({"branch": branch, "ahead": ahead, "behind": behind, "files": files}))
+}
+
+async fn git_diff(root: &Path, path: Option<&str>) -> Result<Value> {
+    const MAX: usize = 2 * 1024 * 1024;
+    let untracked = |p: &str| {
+        let root = root.to_path_buf();
+        let p = p.to_string();
+        async move {
+            let out = Command::new("git").args(["diff", "--no-index", "--", "/dev/null", &p]).current_dir(&root).output().await.ok()?;
+            Some(String::from_utf8_lossy(&out.stdout).into_owned())
+        }
+    };
+    let text = match path {
+        Some(p) => {
+            safe_join(root, p).or_else(|_| {
+                // Deleted files do not exist anymore; still refuse escaping paths.
+                if p.contains("..") || p.starts_with('/') { Err(anyhow!("invalid path")) } else { Ok(root.join(p)) }
+            })?;
+            let tracked = git(root, &["ls-files", "--error-unmatch", "--", p]).await.is_ok();
+            if tracked {
+                git(root, &["diff", "HEAD", "--", p]).await.unwrap_or_default()
+            } else {
+                untracked(p).await.unwrap_or_default()
+            }
+        }
+        None => {
+            let mut d = git(root, &["diff", "HEAD"]).await.unwrap_or_default();
+            let others = git(root, &["ls-files", "-o", "--exclude-standard", "-z"]).await.unwrap_or_default();
+            for f in others.split('\0').filter(|s| !s.is_empty()).take(200) {
+                if d.len() > MAX {
+                    break;
+                }
+                d.push_str(&untracked(f).await.unwrap_or_default());
+            }
+            d
+        }
+    };
+    let truncated = text.len() > MAX;
+    let mut text = text;
+    if truncated {
+        let mut cut = MAX;
+        while !text.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        text.truncate(cut);
+    }
+    Ok(json!({"diff": text, "truncated": truncated}))
 }

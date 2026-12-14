@@ -68,7 +68,8 @@ impl Server {
             "tools/list" => Ok(json!({"tools": tools()})),
             "tools/call" => Ok(self.call(&params).await),
             "resources/list" => Ok(json!({"resources": []})),
-            "prompts/list" => Ok(json!({"prompts": []})),
+            "prompts/list" => Ok(json!({"prompts": prompts()})),
+            "prompts/get" => prompt_get(&params),
             _ => Err(json!({"code": -32601, "message": format!("method not found: {method}")})),
         };
         Some(match result {
@@ -82,7 +83,7 @@ impl Server {
         let version = if PROTOCOL_VERSIONS.contains(&requested) { requested } else { PROTOCOL_VERSIONS[0] };
         json!({
             "protocolVersion": version,
-            "capabilities": {"tools": {"listChanged": false}},
+            "capabilities": {"tools": {"listChanged": false}, "prompts": {"listChanged": false}},
             "serverInfo": {"name": "harness", "version": env!("CARGO_PKG_VERSION")},
             "instructions": instructions(&self.store.cfg.ssh_command, &self.agent),
         })
@@ -469,8 +470,49 @@ Workflow:
 7. Record lasting decisions/conventions/gotchas with add_memory (search_memory first to avoid duplicates; use supersedes when one changes).
 8. Before the session ends, write_handoff.
 
+The human often writes Slovak/Czech shorthand: "zober (si) ďalší task" / "vezmi další task" = claim_next and work on it; "pracuj na #12" / "zober #12" = claim_task 12; "čo je rozrobené?" / "stav" = get_context and summarize; "zapíš si / zapamätaj si" = add_memory; "končím" / "odovzdaj" = post_progress + write_handoff (release tasks you will not continue). Never reorder the To do column unless asked.
+
 Uploading images or files from your machine (run in your shell, one file per command; stdin is streamed over SSH):
   {ssh} upload --task <id> --name shot.png --caption "what it shows" < path/to/shot.png
 It prints the attachment id. Use it for screenshots of UI work, before/after images, generated assets."#
     )
+}
+
+// ------------------------------------------------------------------ prompts
+// Exposed as slash commands, e.g. /mcp__harness__next in Claude Code.
+
+fn prompts() -> Value {
+    let task = json!([{"name": "task_id", "description": "Task number, e.g. 12", "required": true}]);
+    let text = json!([{"name": "text", "description": "What to remember", "required": true}]);
+    json!([
+        {"name": "next", "title": "Take the next task", "description": "Claim the top task of the To do column and work on it"},
+        {"name": "task", "title": "Work on a task", "description": "Claim a specific task and work on it", "arguments": task},
+        {"name": "status", "title": "Project status", "description": "Summarize what is in progress, in review, blocked and waiting for answers"},
+        {"name": "handoff", "title": "Wrap up", "description": "Report progress, link commits and write a handoff before leaving"},
+        {"name": "remember", "title": "Remember", "description": "Store a decision / convention / gotcha in the shared memory", "arguments": text},
+    ])
+}
+
+fn prompt_get(params: &Value) -> Result<Value, Value> {
+    let name = params.get("name").and_then(Value::as_str).unwrap_or("");
+    let arg = |k: &str| params.get("arguments").and_then(|a| a.get(k)).and_then(Value::as_str).unwrap_or("").trim().trim_start_matches('#').to_string();
+    const PROJECT: &str = "The project slug is in `.harness` at the repo root.";
+    let (desc, text) = match name {
+        "next" => ("Take the next task", format!("{PROJECT} If you have not done so in this session, call get_context first. Then call claim_next, read the task with get_task and look at its image attachments with view_attachment. Work on it following the harness workflow (post_progress, acceptance criteria, screenshots for UI work) and finish with finish_task. If nothing is available, tell me what is in review or blocked.")),
+        "task" => {
+            let id = arg("task_id");
+            if id.is_empty() {
+                return Err(json!({"code": -32602, "message": "task_id is required"}));
+            }
+            ("Work on a task", format!("{PROJECT} Work on harness task #{id}: call get_context if you have not yet, then claim_task {id}, read it with get_task and view its image attachments. Follow the harness workflow and finish with finish_task."))
+        }
+        "status" => ("Project status", format!("{PROJECT} Call get_context and give me a short summary: what is in progress (and by which machine), what waits for my review, what is blocked, open questions for me, and the last handoff. Do not change anything.")),
+        "handoff" => ("Wrap up", format!("{PROJECT} I am leaving this machine. For every task you claimed: post_progress with the current state, link_commit for commits you made, and release_task if it is not finished. Then write_handoff (what was done, what is left, where to continue). Record lasting decisions with add_memory.")),
+        "remember" => {
+            let t = params.get("arguments").and_then(|a| a.get("text")).and_then(Value::as_str).unwrap_or("").trim().to_string();
+            ("Remember", format!("{PROJECT} Store this in the harness memory with add_memory (search_memory first; if it replaces an older entry use supersedes, pick a fitting kind): {t}"))
+        }
+        _ => return Err(json!({"code": -32602, "message": format!("unknown prompt: {name}")})),
+    };
+    Ok(json!({"description": desc, "messages": [{"role": "user", "content": {"type": "text", "text": text}}]}))
 }
