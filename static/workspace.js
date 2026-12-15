@@ -505,6 +505,73 @@
       return card;
     }
 
+    // A form from the agent (AskUserQuestion: one or more questions, each with options and an "Other" box).
+    const elicits = new Map();
+    function elicitationCard(ev) {
+      const card = h("form", { class: "perm ask" });
+      card.append(h("div", { class: "perm-title" }, "❓ " + T("ws.question")));
+      if (ev.message) card.append(h("div", { class: "ask-msg" }, ev.message));
+      const props = (ev.schema && ev.schema.properties) || {};
+      const readers = [];
+      for (const [key, f] of Object.entries(props)) {
+        const name = `${ev.request_id}-${key}`;
+        const field = h("div", { class: "ask-field" });
+        const opts = f.oneOf || (f.items && (f.items.anyOf || f.items.oneOf)) || (f.enum || (f.items && f.items.enum) || []).map((v) => ({ const: v, title: v }));
+        const custom = f.type === "string" && !opts.length;
+        if (custom) {
+          // The "Other" box of the question above it.
+          const inp = h("input", { type: "text", name, placeholder: T("ws.other_ph"), title: f.description || "" });
+          field.classList.add("ask-other");
+          field.append(inp);
+          readers.push(() => [key, inp.value.trim() || undefined]);
+        } else if (opts.length) {
+          if (f.title) field.append(h("div", { class: "ask-head" }, f.title));
+          if (f.description) field.append(h("div", { class: "ask-q" }, f.description));
+          const multi = f.type === "array";
+          const inputs = [];
+          for (const o of opts) {
+            const inp = h("input", { type: multi ? "checkbox" : "radio", name, value: o.const });
+            inputs.push(inp);
+            field.append(h("label", { class: "ask-opt" }, inp, h("span", {}, h("strong", {}, o.title || o.const), o.description ? h("span", { class: "muted small" }, " — " + o.description) : "")));
+          }
+          readers.push(() => {
+            const picked = inputs.filter((i) => i.checked).map((i) => i.value);
+            return [key, multi ? (picked.length ? picked : undefined) : picked[0]];
+          });
+        } else if (f.type === "boolean") {
+          const inp = h("input", { type: "checkbox", name });
+          field.append(h("label", { class: "ask-opt" }, inp, h("span", {}, f.title || f.description || key)));
+          readers.push(() => [key, inp.checked]);
+        } else {
+          if (f.title || f.description) field.append(h("div", { class: "ask-q" }, f.title || f.description));
+          const inp = h("input", { type: f.type === "number" || f.type === "integer" ? "number" : "text", name });
+          field.append(inp);
+          readers.push(() => [key, inp.value === "" ? undefined : f.type === "number" || f.type === "integer" ? Number(inp.value) : inp.value]);
+        }
+        card.append(field);
+      }
+      if (ev.mode === "url" && ev.url) card.append(h("a", { href: ev.url, target: "_blank", rel: "noopener" }, T("ws.open_link") + " ↗"));
+      const btns = h("div", { class: "row" });
+      const send = async (response) => {
+        card.querySelectorAll("input, button").forEach((b) => (b.disabled = true));
+        try { await postJSON(`/api/sessions/${SID}/elicit`, { request_id: ev.request_id, response }); }
+        catch (err) { alert(err.message); card.querySelectorAll("input, button").forEach((b) => (b.disabled = false)); }
+      };
+      btns.append(
+        h("button", { type: "submit", class: "primary" }, ev.mode === "url" ? T("ws.done") : T("ws.answer")),
+        h("button", { type: "button", onclick: () => send({ action: "decline" }) }, T("ws.skip")),
+      );
+      card.append(btns);
+      card.addEventListener("submit", (e) => {
+        e.preventDefault();
+        const content = {};
+        for (const r of readers) { const [k, v] = r(); if (v !== undefined) content[k] = v; }
+        send({ action: "accept", content });
+      });
+      elicits.set(ev.request_id, card);
+      return card;
+    }
+
     function apply(ev) {
       switch (ev.kind) {
         case "inbox": {
@@ -588,6 +655,30 @@
           breakText();
           add(permissionCard(ev));
           break;
+        case "elicitation":
+          breakText();
+          add(elicitationCard(ev));
+          break;
+        case "elicitation_resolved": {
+          const card = elicits.get(ev.request_id);
+          if (card) {
+            const r = ev.response || {};
+            const c = r.content || {};
+            // Show what was answered (also after a reload, from the replayed history).
+            card.querySelectorAll("input").forEach((i) => {
+              const key = i.name.slice(ev.request_id.length + 1);
+              const v = c[key];
+              if (i.type === "radio") i.checked = v === i.value;
+              else if (i.type === "checkbox") i.checked = Array.isArray(v) ? v.includes(i.value) : v === true;
+              else if (v !== undefined) i.value = v;
+              i.disabled = true;
+            });
+            card.querySelectorAll("button").forEach((b) => (b.disabled = true));
+            card.classList.add("resolved");
+            card.querySelector(".perm-title").textContent = "❓ " + T("ws.question") + " · " + (r.action === "accept" ? T("ws.answered") : T("ws.skipped"));
+          }
+          break;
+        }
         case "permission_resolved": {
           const p = perms.get(ev.request_id);
           if (p) {

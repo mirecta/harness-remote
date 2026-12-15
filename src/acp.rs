@@ -21,6 +21,8 @@ pub struct Acp {
     pending: Mutex<HashMap<i64, oneshot::Sender<Result<Value, Value>>>>,
     /// Permission requests waiting for the human: our key → JSON-RPC id of the agent's request.
     permissions: Mutex<HashMap<String, Value>>,
+    /// Forms for the human (AskUserQuestion with one or more questions): our key → JSON-RPC id.
+    elicitations: Mutex<HashMap<String, Value>>,
     next_id: AtomicI64,
     stderr_tail: Arc<Mutex<VecDeque<String>>>,
     events: Events,
@@ -61,6 +63,7 @@ impl Acp {
             child: tokio::sync::Mutex::new(child),
             pending: Mutex::new(HashMap::new()),
             permissions: Mutex::new(HashMap::new()),
+            elicitations: Mutex::new(HashMap::new()),
             next_id: AtomicI64::new(1),
             stderr_tail: Arc::new(Mutex::new(VecDeque::new())),
             events,
@@ -135,6 +138,13 @@ impl Acp {
                     let p = &msg["params"];
                     let _ = self.events.send(json!({"kind": "permission", "request_id": key, "toolCall": p["toolCall"], "options": p["options"]}));
                 }
+                "elicitation/create" => {
+                    let key = uuid::Uuid::new_v4().to_string();
+                    self.elicitations.lock().unwrap().insert(key.clone(), id);
+                    let p = &msg["params"];
+                    let _ = self.events.send(json!({"kind": "elicitation", "request_id": key, "mode": p["mode"], "message": p["message"],
+                        "schema": p["requestedSchema"], "url": p["url"], "toolCallId": p["toolCallId"]}));
+                }
                 _ => {
                     let _ = self.write(&json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32601, "message": format!("client does not support {m}")}})).await;
                 }
@@ -185,10 +195,22 @@ impl Acp {
         Ok(())
     }
 
+    /// Answers a form: `response` is `{"action": "accept", "content": {…}}`, `{"action": "decline"}` or `{"action": "cancel"}`.
+    pub async fn resolve_elicitation(&self, key: &str, response: Value) -> Result<()> {
+        let id = self.elicitations.lock().unwrap().remove(key).ok_or_else(|| anyhow!("question is no longer pending"))?;
+        self.write(&json!({"jsonrpc": "2.0", "id": id, "result": response})).await?;
+        let _ = self.events.send(json!({"kind": "elicitation_resolved", "request_id": key, "response": response}));
+        Ok(())
+    }
+
     pub async fn cancel_permissions(&self) {
         let keys: Vec<String> = self.permissions.lock().unwrap().keys().cloned().collect();
         for k in keys {
             let _ = self.resolve_permission(&k, None).await;
+        }
+        let keys: Vec<String> = self.elicitations.lock().unwrap().keys().cloned().collect();
+        for k in keys {
+            let _ = self.resolve_elicitation(&k, json!({"action": "cancel"})).await;
         }
     }
 

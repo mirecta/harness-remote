@@ -413,6 +413,15 @@ impl Hub {
             )
             .await;
         }
+        if kind == "elicitation" && self.watchers(session) == 0 {
+            notify::send(
+                &self.store.cfg,
+                &format!("Claude asks ({})", sess.worker),
+                &format!("{}\n\n{}", sess.title, ev["message"].as_str().unwrap_or("")),
+                &format!("{}/s/{}", self.store.cfg.base_url, sess.id),
+            )
+            .await;
+        }
         if kind == "turn_end" && sess.auto {
             let hub = self.clone();
             tokio::spawn(async move { hub.finish_auto(sess).await });
@@ -598,8 +607,8 @@ impl Hub {
                     }
                     let last = self.store.last_session_events(&s.id, 40).await.unwrap_or_default();
                     let waiting_permission = last.iter().rev().find_map(|e| match e["kind"].as_str() {
-                        Some("permission") => Some(true),
-                        Some("permission_resolved" | "turn_end") => Some(false),
+                        Some("permission" | "elicitation") => Some(true),
+                        Some("permission_resolved" | "elicitation_resolved" | "turn_end") => Some(false),
                         _ => None,
                     }) == Some(true);
                     out.push(json!({
@@ -789,6 +798,7 @@ fn transcript_tail(events: &[Value], max: usize) -> String {
             "user" => out.push_str(&format!("\n\n> {}\n", e["text"].as_str().unwrap_or(""))),
             "inbox" => out.push_str(&format!("\n📨 {}: {}\n", e["author"].as_str().unwrap_or(""), e["text"].as_str().unwrap_or(""))),
             "permission" => out.push_str(&format!("\n⚠ waiting for permission: {}\n", e["toolCall"]["title"].as_str().unwrap_or("tool"))),
+            "elicitation" => out.push_str(&format!("\n❓ waiting for an answer: {}\n", e["message"].as_str().unwrap_or(""))),
             "turn_end" => out.push_str("\n— turn ended —\n"),
             "error" => out.push_str(&format!("\n✗ {}\n", e["message"].as_str().unwrap_or(""))),
             "update" => {

@@ -522,6 +522,11 @@ async fn handle(st: &Arc<State>, method: &str, p: &Value) -> Result<Value> {
             s.acp.resolve_permission(p["request_id"].as_str().unwrap_or(""), p["option_id"].as_str()).await?;
             Ok(json!({}))
         }
+        "session.elicit" => {
+            let s = session(st, p)?;
+            s.acp.resolve_elicitation(p["request_id"].as_str().unwrap_or(""), p["response"].clone()).await?;
+            Ok(json!({}))
+        }
         "session.cancel" => {
             let s = session(st, p)?;
             s.acp.cancel_permissions().await;
@@ -998,7 +1003,7 @@ async fn start_inner(st: &Arc<State>, sid: &str, slug: &str, proj: &Project, p: 
     let acp = Acp::spawn(&cmd, &cwd, events.clone()).await?;
     acp.request(
         "initialize",
-        json!({"protocolVersion": 1, "clientCapabilities": {"fs": {"readTextFile": false, "writeTextFile": false}, "terminal": false},
+        json!({"protocolVersion": 1, "clientCapabilities": {"fs": {"readTextFile": false, "writeTextFile": false}, "terminal": false, "elicitation": {"form": {}}},
                "clientInfo": {"name": "harnessr", "version": env!("CARGO_PKG_VERSION")}}),
     )
     .await?;

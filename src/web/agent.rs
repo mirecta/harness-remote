@@ -111,7 +111,7 @@ pub async fn files_page(State(app): State<App>, Path(slug): Path<String>, Query(
 /// UI strings used by workspace.js.
 fn js_strings() -> Value {
     let keys = [
-        "ws.send", "ws.to_bottom", "ws.restart", "ws.restart_ph", "ws.cancel", "ws.stop", "ws.prompt_ph", "ws.files", "ws.changes", "ws.history", "ws.filter_ph", "ws.no_changes",
+        "ws.send", "ws.to_bottom", "ws.question", "ws.answer", "ws.skip", "ws.other_ph", "ws.answered", "ws.skipped", "ws.open_link", "ws.done", "ws.restart", "ws.restart_ph", "ws.cancel", "ws.stop", "ws.prompt_ph", "ws.files", "ws.changes", "ws.history", "ws.filter_ph", "ws.no_changes",
         "ws.commit", "ws.commit_ph", "ws.push", "ws.unmerged", "ws.merge", "ws.merge_push", "ws.merge_confirm", "ws.merged", "ws.in_sync", "ws.refresh", "ws.attach", "ws.attached", "ws.binary", "ws.download", "ws.rendered",
         "ws.source", "ws.thinking", "ws.plan", "ws.permission", "ws.status.starting", "ws.status.idle", "ws.status.running",
         "ws.status.ended", "ws.status.error", "ws.turn_end", "ws.offline", "ws.select_file", "ws.too_large", "ws.truncated",
@@ -154,7 +154,7 @@ pub async fn session_events(State(app): State<App>, Path(id): Path<String>, Quer
 
 /// POST /api/sessions/{id}/{action}  (prompt | permission | cancel | stop | mode | model)
 pub async fn session_action(State(app): State<App>, Path((id, action)): Path<(String, String)>, Json(body): Json<Value>) -> R {
-    if !matches!(action.as_str(), "prompt" | "permission" | "cancel" | "stop" | "mode" | "model" | "config" | "inbox" | "restart") {
+    if !matches!(action.as_str(), "prompt" | "permission" | "cancel" | "stop" | "mode" | "model" | "config" | "elicit" | "inbox" | "restart") {
         return Err(anyhow::anyhow!("unknown action").into());
     }
     if action == "inbox" {

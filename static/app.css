@@ -424,6 +424,15 @@ main.ws-main { max-width: none; padding: 0; }
 .perm { border: 1px solid color-mix(in srgb, var(--c-warn) 55%, var(--line)); background: color-mix(in srgb, var(--c-warn) 8%, var(--bg-elev)); border-radius: 12px; padding: .7rem .9rem; display: flex; flex-direction: column; gap: .5rem; }
 .perm-title { font-weight: 650; } .perm-tool { font-family: "JetBrains Mono", ui-monospace, monospace; font-size: .82rem; }
 .perm .tool-out { border-radius: 8px; max-height: 240px; overflow: auto; }
+.ask-msg { font-weight: 600; }
+.ask-field { display: flex; flex-direction: column; gap: .3rem; }
+.ask-field + .ask-field:not(.ask-other) { margin-top: .5rem; padding-top: .6rem; border-top: 1px solid var(--line); }
+.ask-head { font-size: .75rem; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
+.ask-q { font-weight: 600; }
+.ask-opt { display: flex; gap: .55rem; align-items: flex-start; padding: .35rem .5rem; border: 1px solid var(--line); border-radius: 8px; background: var(--bg-elev); cursor: pointer; font-weight: normal; }
+.ask-opt:hover { border-color: var(--accent); }
+.ask-opt input { margin-top: .2rem; width: auto; }
+.ask-other input { width: 100%; }
 .perm.resolved { opacity: .6; } .perm button.chosen { outline: 2px solid var(--accent); }
 .plan { border: 1px dashed var(--line-strong); border-radius: 10px; padding: .5rem .8rem; font-size: .86rem; background: var(--bg-elev); }
 .plan-title { font-weight: 650; margin-bottom: .2rem; }
