@@ -239,6 +239,8 @@ struct State {
     projects: Mutex<HashMap<String, Project>>,
     out: mpsc::UnboundedSender<String>,
     sessions: Mutex<HashMap<String, Arc<Session>>>,
+    /// Sessions stopped while still starting: dropped as soon as their agent is up.
+    stopped: Mutex<std::collections::HashSet<String>>,
 }
 
 pub async fn run(args: WorkerArgs) -> Result<()> {
@@ -258,7 +260,7 @@ pub async fn run(args: WorkerArgs) -> Result<()> {
         eprintln!("  no projects yet — run `harnessr init` in a project folder");
     }
     let projects = Mutex::new(cfg.projects.clone());
-    let state = Arc::new(State { cfg, projects, out: out_tx, sessions: Mutex::new(HashMap::new()) });
+    let state = Arc::new(State { cfg, projects, out: out_tx, sessions: Mutex::new(HashMap::new()), stopped: Mutex::new(Default::default()) });
     let out_rx = Arc::new(tokio::sync::Mutex::new(out_rx));
     tokio::spawn(watch_projects(state.clone(), path.clone()));
     tokio::spawn(serve_inbox(state.clone(), inbox_sock));
@@ -544,6 +546,9 @@ async fn handle(st: &Arc<State>, method: &str, p: &Value) -> Result<Value> {
                 s.acp.cancel_permissions().await;
                 s.acp.kill().await;
                 let _ = s.events.send(json!({"kind": "status", "status": "ended"}));
+            } else {
+                // Still starting: session_start drops it once the agent is up.
+                st.stopped.lock().unwrap().insert(id.to_string());
             }
             Ok(json!({}))
         }
@@ -1028,6 +1033,12 @@ async fn start_inner(st: &Arc<State>, sid: &str, slug: &str, proj: &Project, p: 
     }
     let s = Arc::new(Session { acp, acp_id, cwd: cwd.clone(), running: AtomicUsize::new(0), events: events.clone(), inbox: Mutex::new(Vec::new()) });
     st.sessions.lock().unwrap().insert(sid.to_string(), s.clone());
+    if st.stopped.lock().unwrap().remove(sid) {
+        st.sessions.lock().unwrap().remove(sid);
+        s.acp.kill().await;
+        let _ = events.send(json!({"kind": "status", "status": "ended"}));
+        return Ok(json!({"cwd": cwd, "branch": branch, "stopped": true}));
+    }
     let _ = events.send(json!({"kind": "status", "status": "idle", "cwd": cwd, "branch": branch, "mode": mode, "modes": modes["availableModes"], "model": model, "models": models, "agent_session_id": s.acp_id}));
     if let Some(text) = p["prompt"].as_str().filter(|t| !t.trim().is_empty()) {
         prompt(&s, text.to_string());

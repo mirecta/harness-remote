@@ -153,6 +153,30 @@ impl Store {
         Ok(sqlx::query_scalar("SELECT COALESCE(MAX(id), 0) FROM events").fetch_one(&self.pool).await?)
     }
 
+    /// Change marker for one page: the last event of a task or a project (ignoring progress chatter on boards),
+    /// plus the agent sessions' state so the board's session list stays current.
+    pub async fn change_marker(&self, task: Option<i64>, project: Option<&str>) -> Result<String> {
+        if let Some(t) = task {
+            let e: i64 = sqlx::query_scalar("SELECT COALESCE(MAX(id), 0) FROM events WHERE task_id = ?").bind(t).fetch_one(&self.pool).await?;
+            return Ok(format!("t{e}"));
+        }
+        if let Some(slug) = project {
+            let p = self.project(slug).await?;
+            let e: i64 = sqlx::query_scalar("SELECT COALESCE(MAX(id), 0) FROM events WHERE project_id = ? AND kind NOT IN ('progress','reorder')")
+                .bind(p.id)
+                .fetch_one(&self.pool)
+                .await?;
+            let s: String = sqlx::query_scalar(
+                "SELECT COALESCE(GROUP_CONCAT(id || status, ','), '') FROM (SELECT id, status FROM agent_sessions WHERE project_id = ? AND status NOT IN ('ended','error') ORDER BY id)",
+            )
+            .bind(p.id)
+            .fetch_one(&self.pool)
+            .await?;
+            return Ok(format!("p{e}|{s}"));
+        }
+        Ok(format!("g{}", self.last_event_id().await?))
+    }
+
     // ---------------------------------------------------------------- projects
 
     pub async fn projects(&self, include_archived: bool) -> Result<Vec<ProjectSummary>> {

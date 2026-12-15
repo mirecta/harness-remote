@@ -732,7 +732,8 @@ async fn file(State(app): State<App>, Path(id): Path<i64>) -> R {
     Ok(Response::builder()
         .header(header::CONTENT_TYPE, &a.mime)
         .header(header::CONTENT_DISPOSITION, disp)
-        .header(header::CACHE_CONTROL, "private, no-cache")
+        // Attachment ids are never reused and files never change: cache for good.
+        .header(header::CACHE_CONTROL, "private, max-age=31536000, immutable")
         .header("X-Content-Type-Options", "nosniff")
         .body(Body::from(data))?)
 }
@@ -914,8 +915,14 @@ async fn sort_by_priority(State(app): State<App>, Path(slug): Path<String>) -> R
     back(format!("/p/{slug}"))
 }
 
-async fn changes(State(app): State<App>) -> R {
-    Ok(Json(json!({"last": app.store.last_event_id().await?})).into_response())
+#[derive(Deserialize)]
+struct ChangesQuery {
+    task: Option<i64>,
+    project: Option<String>,
+}
+
+async fn changes(State(app): State<App>, Query(q): Query<ChangesQuery>) -> R {
+    Ok(Json(json!({"last": app.store.change_marker(q.task, q.project.as_deref()).await?})).into_response())
 }
 
 /// POST /api/tasks/{id}/attachments  (multipart: file(s), caption, author)

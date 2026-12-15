@@ -74,7 +74,11 @@ document.querySelectorAll("form").forEach((f) =>
 (async () => {
   if (location.pathname === "/login" || document.querySelector("[data-ws]")) return;
   let last = null;
+  // Watch only what this page shows: a task, a project board, or everything (overview, activity).
+  const m = location.pathname.match(/^\/(t|p)\/([^/]+)\/?$/);
+  const scope = !m ? "" : m[1] === "t" ? `?task=${m[2]}` : `?project=${encodeURIComponent(decodeURIComponent(m[2]))}`;
   const busy = () => {
+    if (document.querySelector(".lightbox.open")) return true;
     const a = document.activeElement;
     if (a && (a.tagName === "TEXTAREA" || a.tagName === "INPUT" || a.tagName === "SELECT")) return true;
     if ([...document.querySelectorAll("textarea, input:not([type=hidden]):not([type=checkbox])")].some((el) => el.value && el.defaultValue !== el.value)) return true;
@@ -83,7 +87,7 @@ document.querySelectorAll("form").forEach((f) =>
   };
   const tick = async () => {
     try {
-      const r = await fetch("/api/changes", { cache: "no-store" });
+      const r = await fetch("/api/changes" + scope, { cache: "no-store" });
       if (!r.ok) return;
       const { last: now } = await r.json();
       if (last === null) { last = now; return; }

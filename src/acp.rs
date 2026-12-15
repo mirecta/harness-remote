@@ -24,6 +24,8 @@ pub struct Acp {
     next_id: AtomicI64,
     stderr_tail: Arc<Mutex<VecDeque<String>>>,
     events: Events,
+    /// The adapter leads its own process group, which `claude` and the commands it runs inherit.
+    pgid: Option<u32>,
 }
 
 impl Acp {
@@ -45,11 +47,15 @@ impl Acp {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true)
+            // Own process group: stopping a session must also stop `claude` and whatever it is running,
+            // not only the adapter (an orphaned agent once kept working on a task after it was stopped).
+            .process_group(0)
             .spawn()
             .map_err(|e| anyhow!("cannot start agent '{}': {e}", cmd.join(" ")))?;
         let stdin = child.stdin.take().unwrap();
         let stdout = child.stdout.take().unwrap();
         let stderr = child.stderr.take().unwrap();
+        let pgid = child.id();
         let acp = Arc::new(Self {
             stdin: tokio::sync::Mutex::new(stdin),
             child: tokio::sync::Mutex::new(child),
@@ -58,6 +64,7 @@ impl Acp {
             next_id: AtomicI64::new(1),
             stderr_tail: Arc::new(Mutex::new(VecDeque::new())),
             events,
+            pgid,
         });
 
         let tail = acp.stderr_tail.clone();
@@ -80,7 +87,10 @@ impl Acp {
                 let Ok(msg) = serde_json::from_str::<Value>(&line) else { continue };
                 me.dispatch(msg).await;
             }
-            // Agent process is gone.
+            // Agent process is gone: take down anything it left running.
+            if let Some(g) = me.pgid {
+                kill_tree(g).await;
+            }
             for (_, w) in me.pending.lock().unwrap().drain() {
                 let _ = w.send(Err(json!({"message": "agent process exited"})));
             }
@@ -183,6 +193,48 @@ impl Acp {
     }
 
     pub async fn kill(&self) {
+        if let Some(g) = self.pgid {
+            kill_tree(g).await;
+        }
         let _ = self.child.lock().await.kill().await;
     }
+}
+
+/// Stops a process group and every descendant of its leader (also ones that started their own group or session):
+/// SIGTERM, then SIGKILL for whatever is left after two seconds.
+async fn kill_tree(pgid: u32) {
+    let pids = descendants(pgid);
+    let signal = |sig: &str, pids: &[u32]| {
+        let mut args = vec![sig.to_string(), "--".to_string(), format!("-{pgid}")];
+        args.extend(pids.iter().map(|p| p.to_string()));
+        let _ = std::process::Command::new("kill").args(&args).stdout(Stdio::null()).stderr(Stdio::null()).status();
+    };
+    signal("-TERM", &pids);
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    signal("-KILL", &pids);
+}
+
+/// All descendants of `root` (from /proc; empty where there is no /proc).
+fn descendants(root: u32) -> Vec<u32> {
+    let mut parent: Vec<(u32, u32)> = Vec::new();
+    if let Ok(dir) = std::fs::read_dir("/proc") {
+        for e in dir.flatten() {
+            let Some(pid) = e.file_name().to_str().and_then(|n| n.parse::<u32>().ok()) else { continue };
+            let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else { continue };
+            // "pid (comm) state ppid …" — comm may contain spaces, so split after the last ')'.
+            let Some(rest) = stat.rsplit_once(')').map(|(_, r)| r) else { continue };
+            if let Some(ppid) = rest.split_whitespace().nth(1).and_then(|p| p.parse::<u32>().ok()) {
+                parent.push((pid, ppid));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    let mut frontier = vec![root];
+    while let Some(p) = frontier.pop() {
+        for (c, _) in parent.iter().filter(|(_, pp)| *pp == p) {
+            out.push(*c);
+            frontier.push(*c);
+        }
+    }
+    out
 }
