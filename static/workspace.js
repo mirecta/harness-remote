@@ -566,6 +566,15 @@
         e.preventDefault();
         const content = {};
         for (const r of readers) { const [k, v] = r(); if (v !== undefined) content[k] = v; }
+        // A picked option plus text in its "Other" box: the adapter would keep only the pick as the answer and pass
+        // the text as a side note the agent tends to miss. Put both into the answer.
+        for (const k of Object.keys(content)) {
+          const base = k.endsWith("_custom") ? k.slice(0, -7) : null;
+          if (base && typeof content[base] === "string" && content[base] !== "") {
+            content[base] = `${content[base]} — ${content[k]}`;
+            delete content[k];
+          }
+        }
         send({ action: "accept", content });
       });
       elicits.set(ev.request_id, card);
