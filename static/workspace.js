@@ -356,9 +356,22 @@
       bottomBtn.hidden = nearBottom();
       bottomBtn.style.bottom = ($("#composer").offsetHeight + 16) + "px";
     };
-    log.addEventListener("scroll", () => { follow = nearBottom(); syncBottom(); }, { passive: true });
+    // Only the user stops following (wheel/keys/touch/scrollbar drag); our own scrolls lag behind new content.
+    let dragging = false;
+    log.addEventListener("wheel", (e) => { if (e.deltaY < 0) follow = false; }, { passive: true });
+    log.addEventListener("touchmove", () => { follow = false; }, { passive: true });
+    log.addEventListener("pointerdown", () => { dragging = true; });
+    window.addEventListener("pointerup", () => { dragging = false; });
+    log.addEventListener("keydown", (e) => { if (["ArrowUp", "PageUp", "Home"].includes(e.key)) follow = false; });
+    log.addEventListener("scroll", () => {
+      if (nearBottom()) follow = true;
+      else if (dragging) follow = false;
+      syncBottom();
+    }, { passive: true });
     new ResizeObserver(syncBottom).observe(log);
     new MutationObserver(syncBottom).observe(log, { childList: true, subtree: true, characterData: true });
+    window.addEventListener("load", () => { if (follow) log.scrollTop = log.scrollHeight; });
+    log.addEventListener("load", () => { if (follow) log.scrollTop = log.scrollHeight; }, true); // images in the chat
     bottomBtn && bottomBtn.addEventListener("click", () => { follow = true; log.scrollTo({ top: log.scrollHeight, behavior: "smooth" }); });
     // Other adapter options (effort, fast, …): one picker each, "Name: value".
     const cfgBox = $("#ws-config"), cfgEls = new Map();
