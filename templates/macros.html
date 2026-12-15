@@ -83,7 +83,12 @@
       <select name="mode">{% for md in ["default", "acceptEdits", "plan", "dontAsk"] %}<option value="{{ md }}">{{ t("mode." ~ md) }}</option>{% endfor %}</select></label>
     <label>{{ t("sess.model") }}
       <select name="model">{% for md in [["", t("sess.model_default")], ["opus", "Opus"], ["sonnet", "Sonnet"], ["haiku", "Haiku"], ["fable", "Fable"]] %}<option value="{{ md[0] }}">{{ md[1] }}</option>{% endfor %}</select></label>
+    {% if action is startingwith("/p/") %}
+    <label class="check" title="{{ t("sess.dispatcher_hint") }}"><input type="checkbox" name="dispatcher" value="1"> {{ t("sess.dispatcher") }}</label>
+    <p class="small muted">{{ t("sess.dispatcher_hint") }}</p>
+    {% else %}
     <label class="check"><input type="checkbox" name="worktree" value="1" checked> {{ t("sess.worktree") }}</label>
+    {% endif %}
     <label>{{ t("sess.prompt") }} <textarea name="prompt" rows="7">{{ start.prompt }}</textarea></label>
     <button class="primary">{{ t("sess.start") }}</button>
   </form>

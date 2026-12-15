@@ -45,6 +45,8 @@ struct Inner {
     next_id: u64,
     sessions: HashMap<String, broadcast::Sender<(i64, String)>>,
     tunnels: HashMap<String, oneshot::Sender<Tunnel>>,
+    /// Dispatcher sessions: last project event each has been told about.
+    dispatch: HashMap<String, i64>,
 }
 
 pub struct Hub {
@@ -96,6 +98,18 @@ impl Hub {
                 if let Err(e) = hub.auto_tick().await {
                     tracing::warn!("auto tick: {e:#}");
                 }
+                if let Err(e) = hub.autopilot_tick().await {
+                    tracing::warn!("autopilot: {e:#}");
+                }
+            }
+        });
+        let hub = self.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(3)).await;
+                if let Err(e) = hub.dispatch_tick().await {
+                    tracing::warn!("dispatch tick: {e:#}");
+                }
             }
         });
         tracing::info!("worker socket at {}", path.display());
@@ -136,6 +150,16 @@ impl Hub {
                 _ = tokio::io::copy(&mut rd, &mut twr) => {}
                 _ = tokio::io::copy(&mut trd, &mut wr) => {}
             }
+            return Ok(());
+        }
+        if hello["type"] == "control" {
+            // `harnessr mcp` (another process) asking for things only the server can do: start / steer agents.
+            let r = self.control(hello["agent"].as_str().unwrap_or("agent"), hello["op"].as_str().unwrap_or(""), &hello["args"]).await;
+            let line = match r {
+                Ok(v) => json!({"ok": true, "result": v}),
+                Err(e) => json!({"ok": false, "error": format!("{e:#}")}),
+            };
+            wr.write_all(format!("{line}\n").as_bytes()).await?;
             return Ok(());
         }
         if hello["type"] == "stream" {
@@ -361,6 +385,10 @@ impl Hub {
                     .update_agent_session(session, ev["status"].as_str(), ev["cwd"].as_str(), ev["branch"].as_str(), ev["mode"].as_str(), ev["error"].as_str())
                     .await;
             }
+            "inbox_delivered" => {
+                let ids: Vec<i64> = ev["ids"].as_array().map(|a| a.iter().filter_map(|i| i.as_i64()).collect()).unwrap_or_default();
+                let _ = self.store.inbox_delivered(&ids, ev["via"].as_str().unwrap_or("hook")).await;
+            }
             "update" if ev["update"]["sessionUpdate"] == "current_mode_update" => {
                 let _ = self.store.update_agent_session(session, None, None, None, ev["update"]["currentModeId"].as_str(), None).await;
             }
@@ -398,6 +426,8 @@ impl Hub {
         worktree: bool,
         prompt: &str,
         auto: bool,
+        role: &str,
+        started_by: &str,
     ) -> Result<AgentSession> {
         if !self.is_online(worker) {
             bail!("worker '{worker}' is offline");
@@ -408,7 +438,12 @@ impl Hub {
         let project = self.store.project(slug).await?;
         let id = uuid::Uuid::new_v4().to_string();
         let title = task.map(|t| format!("#{} {}", t.id, t.title)).unwrap_or_else(|| project.name.clone());
-        let sess = self.store.create_agent_session(&id, worker, project.id, task.map(|t| t.id), &title, mode, auto).await?;
+        let title = if role == "dispatcher" { format!("🧭 {title}") } else { title };
+        let sess = self.store.create_agent_session(&id, worker, project.id, task.map(|t| t.id), &title, mode, auto, role, started_by).await?;
+        if role == "dispatcher" {
+            let last = self.store.max_event_id().await?;
+            self.inner.lock().unwrap().dispatch.insert(id.clone(), last);
+        }
         let params = json!({
             "session_id": id,
             "project": slug,
@@ -418,6 +453,7 @@ impl Hub {
             "mode": mode,
             "model": model,
             "prompt": prompt,
+            "role": role,
         });
         let hub = self.clone();
         let worker = worker.to_string();
@@ -444,8 +480,185 @@ impl Hub {
         let Ok(sessions) = self.store.agent_sessions(None, Some(task_id), 20).await else { return };
         for s in sessions.into_iter().filter(|s| !matches!(s.status.as_str(), "ended" | "error")) {
             let text = format!("The human answered your question on task #{task_id}.\n\nQ: {question}\nA: {answer}\n\nContinue.");
-            let _ = self.session_action(&s.id, "prompt", json!({"text": text})).await;
+            let _ = self.send_to_session(&s.id, "human", &text, false).await;
         }
+    }
+
+    // ----------------------------------------------------------------- inbox
+
+    /// Gives a live session a message. Without `interrupt` it does not stop the agent: a busy agent gets it at
+    /// its next tool call (Claude Code hook), an idle one as a new prompt.
+    pub async fn send_to_session(&self, session: &str, author: &str, text: &str, interrupt: bool) -> Result<Value> {
+        let s = self.store.agent_session(session).await?;
+        if matches!(s.status.as_str(), "ended" | "error") {
+            bail!("session {session} has ended");
+        }
+        let msg = self.store.inbox_add(Some(session), s.task_id, author, text).await?;
+        let ev = json!({"kind": "inbox", "id": msg.id, "author": author, "text": text, "interrupt": interrupt});
+        if let Ok(seq) = self.store.add_session_event(session, &ev).await {
+            if let Some(tx) = self.inner.lock().unwrap().sessions.get(session).cloned() {
+                let _ = tx.send((seq, ev.to_string()));
+            }
+        }
+        let params = json!({"session_id": session, "id": msg.id, "author": author, "text": text, "interrupt": interrupt});
+        let r = self.request(&s.worker, "session.inbox", params, Duration::from_secs(30)).await?;
+        Ok(json!({"message_id": msg.id, "delivery": r["via"]}))
+    }
+
+    /// A human commented on a task: tell whoever works on it, without interrupting.
+    pub async fn on_task_comment(&self, task: &Task, author: &str, text: &str) {
+        let text = format!("Comment on task #{} from {author}:\n{text}", task.id);
+        let live: Vec<AgentSession> = match self.store.agent_sessions(None, Some(task.id), 20).await {
+            Ok(v) => v.into_iter().filter(|s| !matches!(s.status.as_str(), "ended" | "error")).collect(),
+            Err(_) => return,
+        };
+        let mut sent = false;
+        for s in &live {
+            sent |= self.send_to_session(&s.id, author, &text, false).await.is_ok();
+        }
+        if !sent && task.assignee.is_some() {
+            // An agent outside harnessr sessions (e.g. in Zed) has it: it gets it with its next harnessr call.
+            let _ = self.store.inbox_add(None, Some(task.id), author, &text).await;
+        }
+    }
+
+    // ------------------------------------------------------------- dispatcher
+
+    /// Tells dispatcher sessions what happened in their project since the last tick.
+    async fn dispatch_tick(&self) -> Result<()> {
+        let live: Vec<AgentSession> =
+            self.store.live_agent_sessions(None).await?.into_iter().filter(|s| s.role == "dispatcher").collect();
+        let max = self.store.max_event_id().await?;
+        {
+            let mut g = self.inner.lock().unwrap();
+            g.dispatch.retain(|id, _| live.iter().any(|s| &s.id == id));
+            for s in &live {
+                // Unknown after a server restart: start from now.
+                g.dispatch.entry(s.id.clone()).or_insert(max);
+            }
+        }
+        for s in live {
+            if s.status == "starting" {
+                continue;
+            }
+            let after = self.inner.lock().unwrap().dispatch.get(&s.id).copied().unwrap_or(max);
+            let evs = self.store.project_events_after(s.project_id, after).await?;
+            let Some(last) = evs.last().map(|e| e.id) else { continue };
+            self.inner.lock().unwrap().dispatch.insert(s.id.clone(), last);
+            let own = format!("{}-lead", s.worker);
+            let lines: Vec<String> = evs.iter().filter(|e| e.author != own).map(event_line).collect();
+            if lines.is_empty() {
+                continue;
+            }
+            let text = format!("Project events since your last update:\n{}", lines.join("\n"));
+            if let Err(e) = self.send_to_session(&s.id, "harnessr", &text, false).await {
+                tracing::warn!("dispatcher {}: {e:#}", s.id);
+            }
+        }
+        Ok(())
+    }
+
+    /// Requests from `harnessr mcp` (the dispatcher tools).
+    async fn control(self: &Arc<Self>, agent: &str, op: &str, a: &Value) -> Result<Value> {
+        let url = |id: &str| format!("{}/s/{id}", self.store.cfg.base_url);
+        match op {
+            "start_agent" => {
+                let slug = a["project"].as_str().ok_or_else(|| anyhow!("project is required"))?;
+                let task = match a["task_id"].as_i64() {
+                    Some(id) => Some(self.store.task(id).await?),
+                    None => None,
+                };
+                let worker = match a["machine"].as_str().filter(|m| !m.is_empty()) {
+                    Some(m) => m.to_string(),
+                    None => self.pick_worker(slug).await?,
+                };
+                let mut prompt = a["prompt"].as_str().filter(|p| !p.trim().is_empty()).map(String::from).unwrap_or_else(|| default_prompt(task.as_ref(), slug));
+                prompt.push_str(&format!(
+                    "\n\n(Started by {agent}. Messages from the human or {agent} may reach you while you work, marked 📨: take them into account and carry on. Report through harnessr: post_progress, ask_question, finish_task.)"
+                ));
+                let mode = a["mode"].as_str().filter(|m| !m.is_empty()).unwrap_or("bypassPermissions");
+                let model = a["model"].as_str().unwrap_or("");
+                let worktree = a["worktree"].as_bool().unwrap_or(true);
+                let s = self.start_session(&worker, slug, task.as_ref(), mode, model, worktree, &prompt, false, "agent", agent).await?;
+                Ok(json!({"session_id": s.id, "machine": worker, "title": s.title, "url": url(&s.id)}))
+            }
+            "agents" => {
+                let project = match a["project"].as_str().filter(|p| !p.is_empty()) {
+                    Some(p) => Some(self.store.project(p).await?.id),
+                    None => None,
+                };
+                let mut out = Vec::new();
+                for s in self.store.agent_sessions(project, None, 30).await? {
+                    let live = !matches!(s.status.as_str(), "ended" | "error");
+                    if !live && out.len() >= 10 {
+                        continue;
+                    }
+                    let last = self.store.last_session_events(&s.id, 40).await.unwrap_or_default();
+                    let waiting_permission = last.iter().rev().find_map(|e| match e["kind"].as_str() {
+                        Some("permission") => Some(true),
+                        Some("permission_resolved" | "turn_end") => Some(false),
+                        _ => None,
+                    }) == Some(true);
+                    out.push(json!({
+                        "session_id": s.id, "machine": s.worker, "title": s.title, "task_id": s.task_id, "status": s.status,
+                        "role": s.role, "started_by": s.started_by, "updated_at": s.updated_at, "error": s.error,
+                        "waiting_for_permission": waiting_permission, "last_output": transcript_tail(&last, 600), "url": url(&s.id),
+                    }));
+                }
+                Ok(Value::Array(out))
+            }
+            "agent_output" => {
+                let id = a["session_id"].as_str().ok_or_else(|| anyhow!("session_id is required"))?;
+                let s = self.store.agent_session(id).await?;
+                let last = self.store.last_session_events(id, 400).await?;
+                Ok(json!({"session_id": id, "status": s.status, "title": s.title, "transcript": transcript_tail(&last, 6000)}))
+            }
+            "message_agent" => {
+                let text = a["text"].as_str().filter(|t| !t.trim().is_empty()).ok_or_else(|| anyhow!("text is required"))?;
+                let interrupt = a["interrupt"].as_bool().unwrap_or(false);
+                if let Some(id) = a["session_id"].as_str().filter(|s| !s.is_empty()) {
+                    return self.send_to_session(id, agent, text, interrupt).await;
+                }
+                let task_id = a["task_id"].as_i64().ok_or_else(|| anyhow!("session_id or task_id is required"))?;
+                let live: Vec<AgentSession> =
+                    self.store.agent_sessions(None, Some(task_id), 20).await?.into_iter().filter(|s| !matches!(s.status.as_str(), "ended" | "error")).collect();
+                if let Some(s) = live.first() {
+                    return self.send_to_session(&s.id, agent, text, interrupt).await;
+                }
+                let m = self.store.inbox_add(None, Some(task_id), agent, text).await?;
+                Ok(json!({"message_id": m.id, "delivery": "with the next harnessr call of the agent working on the task"}))
+            }
+            "stop_agent" => {
+                let id = a["session_id"].as_str().ok_or_else(|| anyhow!("session_id is required"))?;
+                if self.session_action(id, "stop", json!({})).await.is_err() {
+                    self.session_event(id, json!({"kind": "status", "status": "ended"})).await;
+                }
+                Ok(json!({"stopped": id}))
+            }
+            "machines" => {
+                let slug = a["project"].as_str().unwrap_or("");
+                let mut out = Vec::new();
+                for w in self.store.workers().await? {
+                    let busy = self.store.live_agent_sessions(Some(&w.name)).await?.len();
+                    out.push(json!({"machine": w.name, "online": self.is_online(&w.name), "has_project": slug.is_empty() || self.worker_has_project(&w.name, slug), "live_sessions": busy}));
+                }
+                Ok(Value::Array(out))
+            }
+            _ => bail!("unknown control op '{op}'"),
+        }
+    }
+
+    /// The online worker with this project and the fewest live sessions.
+    async fn pick_worker(&self, slug: &str) -> Result<String> {
+        let names: Vec<String> = self.inner.lock().unwrap().workers.keys().cloned().collect();
+        let mut best: Option<(usize, String)> = None;
+        for n in names.into_iter().filter(|n| self.worker_has_project(n, slug)) {
+            let busy = self.store.live_agent_sessions(Some(&n)).await?.len();
+            if best.as_ref().is_none_or(|(b, _)| busy < *b) {
+                best = Some((busy, n));
+            }
+        }
+        best.map(|(_, n)| n).ok_or_else(|| anyhow!("no online machine has project '{slug}'"))
     }
 
     // ---------------------------------------------------------------- auto
@@ -469,7 +682,7 @@ impl Hub {
                 let Ok(project) = self.store.project(&slug).await else { continue };
                 if let Some(task) = self.store.claim_next(&project, &worker, true).await? {
                     let prompt = auto_prompt(&task, &slug);
-                    match self.start_session(&worker, &slug, Some(&task), "acceptEdits", "", true, &prompt, true).await {
+                    match self.start_session(&worker, &slug, Some(&task), "acceptEdits", "", true, &prompt, true, "agent", "auto").await {
                         Ok(s) => tracing::info!("auto session {} on {worker} for #{}", s.id, task.id),
                         Err(e) => {
                             let _ = self.store.release(task.id, &worker, &format!("could not start agent: {e:#}")).await;
@@ -480,6 +693,46 @@ impl Hub {
             }
         }
         Ok(())
+    }
+
+    /// Projects on autopilot: keep up to `autopilot_max` agents on ready To do tasks.
+    pub async fn autopilot_tick(self: &Arc<Self>) -> Result<()> {
+        for project in self.store.autopilot_projects().await? {
+            let running = self.store.agent_sessions(Some(project.id), None, 100).await?.into_iter().filter(|s| s.auto && !matches!(s.status.as_str(), "ended" | "error")).count();
+            let mut free = (project.autopilot_max as usize).saturating_sub(running);
+            if free == 0 {
+                continue;
+            }
+            for task_id in self.store.autopilot_candidates(project.id).await? {
+                if free == 0 {
+                    break;
+                }
+                let Ok(worker) = self.pick_worker(&project.slug).await else { break };
+                let Ok(task) = self.store.claim(task_id, &worker).await else { continue };
+                let prompt = auto_prompt(&task, &project.slug);
+                match self.start_session(&worker, &project.slug, Some(&task), "bypassPermissions", "", true, &prompt, true, "agent", "autopilot").await {
+                    Ok(s) => {
+                        tracing::info!("autopilot: #{} on {worker} ({})", task.id, s.id);
+                        free -= 1;
+                    }
+                    Err(e) => {
+                        let _ = self.store.release(task.id, &worker, &format!("autopilot could not start an agent: {e:#}")).await;
+                        break;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Starts the autopilot right away (instead of at the next 30 s tick).
+    pub fn autopilot_kick(self: &Arc<Self>) {
+        let hub = self.clone();
+        tokio::spawn(async move {
+            if let Err(e) = hub.autopilot_tick().await {
+                tracing::warn!("autopilot: {e:#}");
+            }
+        });
     }
 
     /// After an autonomous turn: stop the session unless it waits for an answer.
@@ -493,6 +746,75 @@ impl Hub {
             let _ = self.store.release(task_id, &sess.worker, "autonomous session ended without finishing").await;
         }
         let _ = self.session_action(&sess.id, "stop", json!({})).await;
+    }
+}
+
+/// First prompt of a dispatcher session (`extra` = what the human typed in the start form).
+pub fn dispatcher_prompt(slug: &str, extra: &str, worker: &str) -> String {
+    let extra = extra.trim();
+    let default = default_prompt(None, slug);
+    let task = if extra.is_empty() || extra == default.trim() { "Summarize the board in a few lines, then wait for the human.".to_string() } else { extra.to_string() };
+    format!(
+        "You are the dispatcher (lead) of harnessr project `{slug}`, running on {worker}. You do not implement tasks yourself: \
+you plan with the human, start agents on tasks and steer them, and stay free to talk.\n\n\
+Tools (harnessr MCP): get_context / list_tasks to see the board; machines to see where agents can run; \
+start_agent(project, task_id, machine?, prompt?) to put an agent on a task (it works on its own branch/worktree); \
+agents to see who runs and whether one waits for a permission; agent_output(session_id) to read what an agent did; \
+message_agent(session_id or task_id, text) to tell a running agent something without interrupting it \
+(interrupt=true only when it must stop now); stop_agent(session_id).\n\n\
+harnessr sends you project events (comments, questions, progress, finished tasks) as 📨 messages. React when it matters: \
+a human comment on a task is already delivered to the agent working on that task, so do not forward it again \
+(only add what the agent cannot know); start the next task when one finishes, tell the human what needs them \
+(questions, permissions, reviews). Keep replies short. Ask before starting more than 3 agents at once.\n\n{task}"
+    )
+}
+
+/// One line per project event for a dispatcher.
+fn event_line(e: &crate::model::Event) -> String {
+    let task = e.task_id.map(|t| format!("#{t} ")).unwrap_or_default();
+    let body: String = e.body.chars().take(400).collect();
+    format!("- [{}] {task}{} ({}): {}", e.created_at, e.kind, e.author, body.replace('\n', " ⏎ "))
+}
+
+/// Readable tail of a session transcript: agent text, tool calls, prompts, inbox messages.
+fn transcript_tail(events: &[Value], max: usize) -> String {
+    let mut out = String::new();
+    for e in events {
+        match e["kind"].as_str().unwrap_or("") {
+            // Inbox messages handed over as prompts are already listed as 📨.
+            "user" if e["text"].as_str().is_some_and(|t| t.starts_with("📨 ")) => {}
+            "user" => out.push_str(&format!("\n\n> {}\n", e["text"].as_str().unwrap_or(""))),
+            "inbox" => out.push_str(&format!("\n📨 {}: {}\n", e["author"].as_str().unwrap_or(""), e["text"].as_str().unwrap_or(""))),
+            "permission" => out.push_str(&format!("\n⚠ waiting for permission: {}\n", e["toolCall"]["title"].as_str().unwrap_or("tool"))),
+            "turn_end" => out.push_str("\n— turn ended —\n"),
+            "error" => out.push_str(&format!("\n✗ {}\n", e["message"].as_str().unwrap_or(""))),
+            "update" => {
+                let u = &e["update"];
+                match u["sessionUpdate"].as_str().unwrap_or("") {
+                    "agent_message_chunk" => out.push_str(u["content"]["text"].as_str().unwrap_or("")),
+                    "tool_call" => out.push_str(&format!("\n🔧 {}\n", u["title"].as_str().unwrap_or("tool"))),
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
+    let chars: Vec<char> = out.trim().chars().collect();
+    if chars.len() > max { format!("…{}", chars[chars.len() - max..].iter().collect::<String>()) } else { chars.into_iter().collect() }
+}
+
+/// Sends a control request to the server process (used by `harnessr mcp`).
+pub async fn control(socket: &Path, agent: &str, op: &str, args: Value) -> Result<Value> {
+    let stream = UnixStream::connect(socket).await.map_err(|e| anyhow!("cannot reach the harnessr server ({}): {e}", socket.display()))?;
+    let (rd, mut wr) = stream.into_split();
+    wr.write_all(format!("{}\n", json!({"type": "control", "agent": agent, "op": op, "args": args})).as_bytes()).await?;
+    let mut line = String::new();
+    tokio::time::timeout(Duration::from_secs(330), BufReader::new(rd).read_line(&mut line)).await??;
+    let v: Value = serde_json::from_str(line.trim()).map_err(|_| anyhow!("no answer from the harnessr server"))?;
+    if v["ok"].as_bool() == Some(true) {
+        Ok(v["result"].clone())
+    } else {
+        bail!("{}", v["error"].as_str().unwrap_or("error"))
     }
 }
 

@@ -352,8 +352,14 @@
     let raf = 0;
     const renderAssistant = () => { if (raf) return; raf = requestAnimationFrame(() => { raf = 0; flushAssistant(); }); };
 
+    let curStatus = "";
+    const inboxEls = new Map();
     function setStatus(s) {
       if (!statusEl || !s) return;
+      curStatus = s;
+      const busy = s === "running";
+      $("#ws-interrupt").hidden = !busy;
+      $("#ws-send").textContent = busy ? T("ws.send_note") : T("ws.send");
       statusEl.className = "badge ss-" + s;
       statusEl.textContent = T("ws.status." + s);
       const ended = s === "ended" || s === "error";
@@ -453,7 +459,25 @@
 
     function apply(ev) {
       switch (ev.kind) {
+        case "inbox": {
+          breakText();
+          const state = h("span", { class: "inbox-state muted small" }, T("ws.inbox_waiting"));
+          const el = h("div", { class: "msg user inbox" + (ev.author === "human" ? "" : " from-other") },
+            h("div", { class: "who-line" }, "📨 " + (ev.author === "human" ? T("ws.you") : ev.author) + (ev.interrupt ? " · ⏹" : ""), " ", state),
+            h("div", { class: "bubble" }, ev.text));
+          inboxEls.set(ev.id, state);
+          add(el);
+          break;
+        }
+        case "inbox_delivered":
+          for (const id of ev.ids || []) {
+            const st = inboxEls.get(id);
+            if (st) { st.textContent = "✓ " + T(ev.via === "hook" ? "ws.inbox_hook" : "ws.inbox_prompt"); st.classList.add("ok"); }
+          }
+          break;
         case "user":
+          // Inbox messages handed over as a prompt are already shown as 📨 bubbles.
+          if ((ev.text || "").startsWith("📨 ")) break;
           breakText();
           add(h("div", { class: "msg user" }, h("div", { class: "who-line" }, T("ws.you")), h("div", { class: "bubble" }, ev.text)));
           break;
@@ -562,7 +586,12 @@
       const text = promptEl.value.trim();
       if (!text) return;
       promptEl.value = "";
-      try { await postJSON(`/api/sessions/${SID}/prompt`, { text }); }
+      // While the agent works, a message does not interrupt it: it gets it at its next step.
+      const interrupt = e.submitter && e.submitter.id === "ws-interrupt";
+      try {
+        if (curStatus === "running" || interrupt) await postJSON(`/api/sessions/${SID}/inbox`, { text, interrupt });
+        else await postJSON(`/api/sessions/${SID}/prompt`, { text });
+      }
       catch (err) { promptEl.value = text; add(errBox(err.message)); }
     });
     promptEl.addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); $("#composer").requestSubmit(); } });

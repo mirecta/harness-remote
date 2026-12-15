@@ -111,6 +111,14 @@ enum Cmd {
     Worker(worker::WorkerArgs),
     /// (server side) Pipe stdin/stdout to the worker socket; workers run it over SSH.
     WorkerLink,
+    /// Claude Code hook for agent sessions a worker runs: hands over messages waiting for the agent.
+    #[command(hide = true)]
+    InboxHook {
+        #[arg(long)]
+        socket: std::path::PathBuf,
+        #[arg(long)]
+        session: String,
+    },
     /// (server side) Raw byte tunnel for a stream the server asked a worker to open (e.g. remote desktop).
     #[command(hide = true)]
     Stream { id: String },
@@ -229,6 +237,10 @@ async fn main() -> Result<()> {
                 let changed = write_claude_md(std::path::Path::new("CLAUDE.md"), slug)?;
                 println!("{} CLAUDE.md (harnessr section)", if changed { "Updated" } else { "Unchanged" });
             }
+            return Ok(());
+        }
+        Cmd::InboxHook { socket, session } => {
+            worker::inbox_hook(socket, session).await;
             return Ok(());
         }
         Cmd::Worker(args) => {
@@ -381,7 +393,7 @@ async fn main() -> Result<()> {
             }
             TaskCmd::Usage { id, agent, input, output, cost } => store.add_usage(id, &agent, input, output, cost).await?,
         },
-        Cmd::Link { .. } | Cmd::Worker(_) | Cmd::Commands { .. } | Cmd::Init { .. } | Cmd::Rdp { .. } => unreachable!(),
+        Cmd::Link { .. } | Cmd::Worker(_) | Cmd::Commands { .. } | Cmd::Init { .. } | Cmd::Rdp { .. } | Cmd::InboxHook { .. } => unreachable!(),
     }
     Ok(())
 }
@@ -543,6 +555,10 @@ const COMMANDS: &[(&str, &str, &str, &str)] = &[
      "Call get_context and give me a short summary in my language: what is in progress (and on which machine), what waits for my review, what is blocked, open questions for me, the next tasks in the To do order, and the last handoff. Do not change anything."),
     ("hssr-handoff", "harnessr: končím na tomto PC – zapíš stav a odovzdaj", "[poznámka]",
      "I am leaving this machine. For every harnessr task you claimed: post_progress with the current state, link_commit for commits you made, and release_task if it is not finished. Then write_handoff (what was done, what is left, where to continue, uncommitted changes). Record lasting decisions with add_memory.\n\nExtra notes from me (may be empty): $ARGUMENTS"),
+    ("hssr-autopilot", "harnessr: autopilot – agenti si sami berú tasky (on/off, počet)", "[on|off] [počet agentov]",
+     "Arguments: $ARGUMENTS\nCall set_autopilot for the project: \"off\" turns it off; otherwise turn it on, with the number as max agents at once if given. With autopilot on, agents on online machines take To do tasks top first, without permission prompts, each on its own branch and worktree; finished work goes to review. Then call get_context and tell me in two or three lines what will run now (which tasks, which machines) and what is in review."),
+    ("hssr-agents", "harnessr: ktorí agenti bežia a čo potrebuje mňa", "",
+     "Call agents and updates for the project. Tell me briefly in my language: which agents run (machine, task, what they are doing right now), which finished or failed, and what needs me (questions, permissions, reviews). Give the web link of each session that needs me. Do not start or stop anything."),
     ("hssr-note", "harnessr: zapíš rozhodnutie / konvenciu do zdieľanej pamäte", "<text>",
      "Store this in the harnessr shared memory with add_memory. search_memory first; if it replaces an older entry use supersedes; choose a fitting kind (decision, convention, gotcha, ...). Text: $ARGUMENTS"),
 ];

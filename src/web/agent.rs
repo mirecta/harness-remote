@@ -34,19 +34,25 @@ pub struct StartForm {
     worktree: Option<String>,
     #[serde(default)]
     prompt: String,
+    dispatcher: Option<String>,
 }
 
 pub async fn start_task_session(State(app): State<App>, Path(id): Path<i64>, Form(f): Form<StartForm>) -> R {
     let task = app.store.task(id).await?;
     let project = app.store.project_by_id(task.project_id).await?;
     let mode = if f.mode.is_empty() { "default" } else { &f.mode };
-    let s = app.hub.start_session(&f.worker, &project.slug, Some(&task), mode, &f.model, f.worktree.is_some(), &f.prompt, false).await?;
+    let s = app.hub.start_session(&f.worker, &project.slug, Some(&task), mode, &f.model, f.worktree.is_some(), &f.prompt, false, "agent", "human").await?;
     back(format!("/s/{}", s.id))
 }
 
 pub async fn start_project_session(State(app): State<App>, Path(slug): Path<String>, Form(f): Form<StartForm>) -> R {
     let mode = if f.mode.is_empty() { "default" } else { &f.mode };
-    let s = app.hub.start_session(&f.worker, &slug, None, mode, &f.model, false, &f.prompt, false).await?;
+    let (role, prompt) = if f.dispatcher.is_some() {
+        ("dispatcher", crate::hub::dispatcher_prompt(&slug, &f.prompt, &f.worker))
+    } else {
+        ("agent", f.prompt.clone())
+    };
+    let s = app.hub.start_session(&f.worker, &slug, None, mode, &f.model, false, &prompt, false, role, "human").await?;
     back(format!("/s/{}", s.id))
 }
 
@@ -110,6 +116,7 @@ fn js_strings() -> Value {
         "ws.source", "ws.thinking", "ws.plan", "ws.permission", "ws.status.starting", "ws.status.idle", "ws.status.running",
         "ws.status.ended", "ws.status.error", "ws.turn_end", "ws.offline", "ws.select_file", "ws.too_large", "ws.truncated",
         "ws.stop_confirm", "ws.whole_diff", "ws.copied", "ws.you", "ws.agent", "ws.copy_path",
+        "ws.send_note", "ws.inbox_waiting", "ws.inbox_hook", "ws.inbox_prompt",
     ];
     let mut m = serde_json::Map::new();
     for k in keys {
@@ -147,8 +154,13 @@ pub async fn session_events(State(app): State<App>, Path(id): Path<String>, Quer
 
 /// POST /api/sessions/{id}/{action}  (prompt | permission | cancel | stop | mode | model)
 pub async fn session_action(State(app): State<App>, Path((id, action)): Path<(String, String)>, Json(body): Json<Value>) -> R {
-    if !matches!(action.as_str(), "prompt" | "permission" | "cancel" | "stop" | "mode" | "model") {
+    if !matches!(action.as_str(), "prompt" | "permission" | "cancel" | "stop" | "mode" | "model" | "inbox") {
         return Err(anyhow::anyhow!("unknown action").into());
+    }
+    if action == "inbox" {
+        let text = body["text"].as_str().filter(|t| !t.trim().is_empty()).ok_or_else(|| anyhow::anyhow!("empty message"))?;
+        let r = app.hub.send_to_session(&id, "human", text, body["interrupt"].as_bool().unwrap_or(false)).await?;
+        return Ok(Json(r).into_response());
     }
     let res = app.hub.session_action(&id, &action, body).await;
     if action == "stop" {

@@ -63,7 +63,8 @@
           <span class="muted small" id="ws-usage"></span>
           <div class="row">
             <button type="button" id="ws-cancel">{{ t("ws.cancel") }}</button>
-            <button class="primary" type="submit">{{ t("ws.send") }}</button>
+            <button type="submit" id="ws-interrupt" hidden title="{{ t("ws.interrupt_hint") }}">{{ t("ws.interrupt_send") }}</button>
+            <button class="primary" type="submit" id="ws-send" title="{{ t("ws.send_note_hint") }}">{{ t("ws.send") }}</button>
           </div>
         </div>
       </form>

@@ -82,6 +82,7 @@ pub async fn serve(store: Store) -> anyhow::Result<()> {
         .route("/api/tasks/{id}/move", post(api_move))
         .route("/t/{id}/shift", post(task_shift))
         .route("/p/{slug}/sort", post(sort_by_priority))
+        .route("/p/{slug}/autopilot", post(autopilot_set))
         .route("/api/tasks/{id}/attachments", post(api_upload))
         .route("/t/{id}/sessions", post(agent::start_task_session))
         .route("/p/{slug}/sessions", post(agent::start_project_session))
@@ -575,6 +576,12 @@ async fn task_comment(State(app): State<App>, Path(id): Path<i64>, up: Upload) -
     }
     let ev = s.event(Some(task.project_id), Some(id), "comment", HUMAN, &body, json!({})).await?;
     save_files(&app, id, Some(ev), &up.files, "").await?;
+    let mut note = body.trim().to_string();
+    if !up.files.is_empty() {
+        note.push_str(&format!("\n({} file(s) attached to the comment: see get_task / view_attachment)", up.files.len()));
+    }
+    let hub = app.hub.clone();
+    tokio::spawn(async move { hub.on_task_comment(&task, "human", &note).await });
     back(format!("/t/{id}#e{ev}"))
 }
 
@@ -587,6 +594,24 @@ async fn task_files(State(app): State<App>, Path(id): Path<i64>, up: Upload) -> 
     let ev = app.store.event(Some(task.project_id), Some(id), "comment", HUMAN, &t("task.files_added"), json!({})).await?;
     save_files(&app, id, Some(ev), &up.files, "").await?;
     back(format!("/t/{id}#images"))
+}
+
+#[derive(Deserialize)]
+struct AutopilotForm {
+    on: Option<String>,
+    max: Option<i64>,
+}
+
+async fn autopilot_set(State(app): State<App>, Path(slug): Path<String>, Form(f): Form<AutopilotForm>) -> R {
+    let p = app.store.project(&slug).await?;
+    let on = f.on.is_some();
+    app.store.set_autopilot(p.id, on, f.max.unwrap_or(p.autopilot_max)).await?;
+    let text = if on { format!("{} (max {})", t("auto.on_event"), f.max.unwrap_or(p.autopilot_max)) } else { t("auto.off_event") };
+    app.store.event(Some(p.id), None, "comment", HUMAN, &text, json!({"autopilot": on})).await?;
+    if on {
+        app.hub.autopilot_kick();
+    }
+    back(format!("/p/{slug}"))
 }
 
 async fn task_delete(State(app): State<App>, Path(id): Path<i64>) -> R {

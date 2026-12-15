@@ -584,3 +584,6 @@ body.lb-on { overflow: hidden; }
   .lightbox img { max-width: 100vw; }
   .lightbox .lb-prev, .lightbox .lb-next { top: auto; bottom: 1rem; transform: none; }
 }
+.msg.inbox .bubble { border-left: 3px solid var(--accent); }
+.msg.inbox.from-other .bubble { background: color-mix(in srgb, var(--accent) 6%, var(--bg-elev)); }
+.inbox-state.ok { color: var(--c-ok, #2a8); }

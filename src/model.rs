@@ -24,6 +24,8 @@ pub struct Project {
     pub repo_url: String,
     pub archived: bool,
     pub created_at: String,
+    pub autopilot: bool,
+    pub autopilot_max: i64,
 }
 
 #[derive(Debug, Clone, Serialize, sqlx::FromRow)]
@@ -217,4 +219,18 @@ pub struct AgentSession {
     pub error: String,
     pub created_at: String,
     pub updated_at: String,
+    pub role: String,
+    pub started_by: String,
+}
+
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct InboxMessage {
+    pub id: i64,
+    pub session_id: Option<String>,
+    pub task_id: Option<i64>,
+    pub author: String,
+    pub body: String,
+    pub created_at: String,
+    pub delivered_at: Option<String>,
+    pub delivered_via: String,
 }

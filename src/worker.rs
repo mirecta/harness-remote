@@ -229,6 +229,8 @@ struct Session {
     cwd: PathBuf,
     running: AtomicUsize,
     events: mpsc::UnboundedSender<Value>,
+    /// Messages waiting for the agent's next tool call (taken by `harnessr inbox-hook`): (id, text).
+    inbox: Mutex<Vec<(i64, String)>>,
 }
 
 struct State {
@@ -251,6 +253,7 @@ pub async fn run(args: WorkerArgs) -> Result<()> {
         eprintln!("  {slug}: {}{}", p.path.display(), if p.auto { "  ⚡auto" } else { "" });
     }
     let (out_tx, out_rx) = mpsc::unbounded_channel::<String>();
+    let inbox_sock = inbox_socket(&cfg.name);
     if cfg.projects.is_empty() {
         eprintln!("  no projects yet — run `harnessr init` in a project folder");
     }
@@ -258,6 +261,7 @@ pub async fn run(args: WorkerArgs) -> Result<()> {
     let state = Arc::new(State { cfg, projects, out: out_tx, sessions: Mutex::new(HashMap::new()) });
     let out_rx = Arc::new(tokio::sync::Mutex::new(out_rx));
     tokio::spawn(watch_projects(state.clone(), path.clone()));
+    tokio::spawn(serve_inbox(state.clone(), inbox_sock));
 
     let mut backoff = 2;
     loop {
@@ -485,6 +489,30 @@ async fn handle(st: &Arc<State>, method: &str, p: &Value) -> Result<Value> {
             let text = p["text"].as_str().filter(|t| !t.trim().is_empty()).ok_or_else(|| anyhow!("empty prompt"))?;
             prompt(&s, text.to_string());
             Ok(json!({}))
+        }
+        "session.inbox" => {
+            let s = session(st, p)?;
+            let id = p["id"].as_i64().unwrap_or(0);
+            let text = inbox_text(p["author"].as_str().unwrap_or("someone"), p["text"].as_str().unwrap_or(""));
+            if p["interrupt"].as_bool() == Some(true) {
+                s.acp.cancel_permissions().await;
+                let _ = s.acp.notify("session/cancel", json!({"sessionId": s.acp_id})).await;
+                // Let the cancelled turn end before the new prompt.
+                for _ in 0..50 {
+                    if s.running.load(Ordering::SeqCst) == 0 {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+            }
+            if s.running.load(Ordering::SeqCst) == 0 {
+                let _ = s.events.send(json!({"kind": "inbox_delivered", "ids": [id], "via": "prompt"}));
+                prompt(&s, text);
+                Ok(json!({"via": "prompt"}))
+            } else {
+                s.inbox.lock().unwrap().push((id, text));
+                Ok(json!({"via": "next tool call"}))
+            }
         }
         "session.permission" => {
             let s = session(st, p)?;
@@ -960,9 +988,20 @@ async fn start_inner(st: &Arc<State>, sid: &str, slug: &str, proj: &Project, p: 
     .await?;
     let parts: Vec<String> = st.cfg.remote.split_whitespace().map(String::from).collect();
     let mut mcp_args: Vec<String> = parts[1..].to_vec();
-    mcp_args.extend(["mcp".into(), "--agent".into(), st.cfg.name.clone()]);
+    // A dispatcher acts under its own name, so its own events are not reported back to it.
+    let agent_name = if p["role"] == "dispatcher" { format!("{}-lead", st.cfg.name) } else { st.cfg.name.clone() };
+    mcp_args.extend(["mcp".into(), "--agent".into(), agent_name]);
+    // Messages for the agent arrive at its next tool call, without interrupting it: a PostToolUse hook asks
+    // this worker for them (flag settings; the repo's own settings are untouched).
+    let exe = std::env::current_exe()?;
+    let exe = exe.to_string_lossy().trim_end_matches(" (deleted)").to_string();
+    let hook = format!("{} inbox-hook --socket {} --session {}", shq(&exe), shq(&inbox_socket(&st.cfg.name).to_string_lossy()), shq(sid));
+    let meta = json!({"claudeCode": {"options": {"settings": {"hooks": {"PostToolUse": [{"matcher": "", "hooks": [{"type": "command", "command": hook, "timeout": 10}]}]}}}}});
     let new = acp
-        .request("session/new", json!({"cwd": cwd, "mcpServers": [{"name": "harnessr", "command": parts[0], "args": mcp_args, "env": []}]}))
+        .request(
+            "session/new",
+            json!({"cwd": cwd, "mcpServers": [{"name": "harnessr", "command": parts[0], "args": mcp_args, "env": []}], "_meta": meta}),
+        )
         .await?;
     let acp_id = new["sessionId"].as_str().ok_or_else(|| anyhow!("agent returned no sessionId"))?.to_string();
     let modes = new["modes"].clone();
@@ -987,7 +1026,7 @@ async fn start_inner(st: &Arc<State>, sid: &str, slug: &str, proj: &Project, p: 
             model = want;
         }
     }
-    let s = Arc::new(Session { acp, acp_id, cwd: cwd.clone(), running: AtomicUsize::new(0), events: events.clone() });
+    let s = Arc::new(Session { acp, acp_id, cwd: cwd.clone(), running: AtomicUsize::new(0), events: events.clone(), inbox: Mutex::new(Vec::new()) });
     st.sessions.lock().unwrap().insert(sid.to_string(), s.clone());
     let _ = events.send(json!({"kind": "status", "status": "idle", "cwd": cwd, "branch": branch, "mode": mode, "modes": modes["availableModes"], "model": model, "models": models, "agent_session_id": s.acp_id}));
     if let Some(text) = p["prompt"].as_str().filter(|t| !t.trim().is_empty()) {
@@ -1013,9 +1052,92 @@ fn prompt(s: &Arc<Session>, text: String) {
             }
         }
         if left == 0 {
+            // Messages that came after the agent's last tool call: hand them over as the next prompt.
+            let pending: Vec<(i64, String)> = std::mem::take(&mut *s.inbox.lock().unwrap());
+            if !pending.is_empty() {
+                let ids: Vec<i64> = pending.iter().map(|(i, _)| *i).collect();
+                let _ = s.events.send(json!({"kind": "inbox_delivered", "ids": ids, "via": "prompt"}));
+                prompt(&s, pending.into_iter().map(|(_, t)| t).collect::<Vec<_>>().join("\n\n"));
+                return;
+            }
             let _ = s.events.send(json!({"kind": "status", "status": "idle"}));
         }
     });
+}
+
+/// How a message is put in front of a working agent.
+fn inbox_text(author: &str, text: &str) -> String {
+    format!("📨 Message from {author} (it does not mean stop: take it into account and carry on):\n{text}")
+}
+
+/// Local socket `harnessr inbox-hook` asks for an agent session's pending messages.
+fn inbox_socket(worker: &str) -> PathBuf {
+    let safe: String = worker.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect();
+    let dir = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(config_dir);
+    dir.join(format!("harnessr-inbox-{safe}.sock"))
+}
+
+fn shq(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+/// Answers `harnessr inbox-hook`: one line `{"session": id}` in, one line `{"messages": [text…]}` out.
+async fn serve_inbox(st: Arc<State>, path: PathBuf) {
+    let _ = std::fs::remove_file(&path);
+    let listener = match tokio::net::UnixListener::bind(&path) {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("inbox socket {}: {e} (messages reach agents only between turns)", path.display());
+            return;
+        }
+    };
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+    }
+    loop {
+        let Ok((stream, _)) = listener.accept().await else { continue };
+        let st = st.clone();
+        tokio::spawn(async move {
+            let (rd, mut wr) = stream.into_split();
+            let mut line = String::new();
+            let mut br = tokio::io::BufReader::new(rd);
+            if tokio::time::timeout(Duration::from_secs(5), tokio::io::AsyncBufReadExt::read_line(&mut br, &mut line)).await.is_err() {
+                return;
+            }
+            let req: Value = serde_json::from_str(line.trim()).unwrap_or_default();
+            let sid = req["session"].as_str().unwrap_or("");
+            let s = st.sessions.lock().unwrap().get(sid).cloned();
+            let msgs: Vec<(i64, String)> = s.as_ref().map(|s| std::mem::take(&mut *s.inbox.lock().unwrap())).unwrap_or_default();
+            if let (Some(s), false) = (&s, msgs.is_empty()) {
+                let ids: Vec<i64> = msgs.iter().map(|(i, _)| *i).collect();
+                let _ = s.events.send(json!({"kind": "inbox_delivered", "ids": ids, "via": "hook"}));
+            }
+            let texts: Vec<String> = msgs.into_iter().map(|(_, t)| t).collect();
+            let _ = tokio::io::AsyncWriteExt::write_all(&mut wr, format!("{}\n", json!({"messages": texts})).as_bytes()).await;
+        });
+    }
+}
+
+/// `harnessr inbox-hook`: Claude Code PostToolUse hook. Prints pending messages as additional context; never fails the tool.
+pub async fn inbox_hook(socket: &Path, session: &str) {
+    let mut sink = String::new();
+    let _ = tokio::time::timeout(Duration::from_secs(2), tokio::io::AsyncReadExt::read_to_string(&mut tokio::io::stdin(), &mut sink)).await;
+    let ask = async {
+        let stream = tokio::net::UnixStream::connect(socket).await?;
+        let (rd, mut wr) = stream.into_split();
+        tokio::io::AsyncWriteExt::write_all(&mut wr, format!("{}\n", json!({"session": session})).as_bytes()).await?;
+        let mut line = String::new();
+        tokio::io::AsyncBufReadExt::read_line(&mut tokio::io::BufReader::new(rd), &mut line).await?;
+        anyhow::Ok(serde_json::from_str::<Value>(line.trim())?)
+    };
+    let Ok(Ok(v)) = tokio::time::timeout(Duration::from_secs(5), ask).await else { return };
+    let texts: Vec<&str> = v["messages"].as_array().map(|a| a.iter().filter_map(|m| m.as_str()).collect()).unwrap_or_default();
+    if texts.is_empty() {
+        return;
+    }
+    let out = json!({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": texts.join("\n\n")}});
+    println!("{out}");
 }
 
 // ----------------------------------------------------------------------- git

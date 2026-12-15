@@ -17,6 +17,19 @@
     {{ m.sessions_list(sessions) }}
   </div>
   <div class="row">
+    <details class="pop right autopilot{% if project.autopilot %} on{% endif %}">
+      <summary class="btn{% if project.autopilot %} primary{% endif %}">🤖 {{ t("auto.title") }}: {% if project.autopilot %}{{ t("auto.on") }} · {{ project.autopilot_max }}{% else %}{{ t("auto.off") }}{% endif %}</summary>
+      <form method="post" action="/p/{{ project.slug }}/autopilot" class="pop-body stack wide-form">
+        <p class="small">{{ t("auto.hint") }}</p>
+        <label>{{ t("auto.max") }} <input type="number" name="max" min="1" max="10" value="{{ project.autopilot_max }}"></label>
+        {% if project.autopilot %}
+        <input type="hidden" name="on" value="1">
+        <div class="row"><button class="primary">{{ t("common.save") }}</button><button formaction="/p/{{ project.slug }}/autopilot?off" name="off" value="1" onclick="this.form.on.disabled=true" class="danger">{{ t("auto.turn_off") }}</button></div>
+        {% else %}
+        <button class="primary" name="on" value="1">{{ t("auto.turn_on") }}</button>
+        {% endif %}
+      </form>
+    </details>
     {{ m.start_form("/p/" ~ project.slug ~ "/sessions", start) }}
     <form method="post" action="/p/{{ project.slug }}/sort" class="inline" onsubmit="return confirm('{{ t("board.sort_confirm") }}')"><button>{{ t("board.sort_prio") }}</button></form>
     <details class="pop right"><summary class="btn">{{ t("mach.title") }}</summary>

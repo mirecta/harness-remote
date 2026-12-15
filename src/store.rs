@@ -605,6 +605,34 @@ impl Store {
         Ok(None)
     }
 
+    pub async fn set_autopilot(&self, project_id: i64, on: bool, max: i64) -> Result<()> {
+        sqlx::query("UPDATE projects SET autopilot = ?, autopilot_max = ? WHERE id = ?")
+            .bind(on)
+            .bind(max.clamp(1, 10))
+            .bind(project_id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    pub async fn autopilot_projects(&self) -> Result<Vec<Project>> {
+        Ok(sqlx::query_as("SELECT * FROM projects WHERE autopilot = 1 AND archived = 0").fetch_all(&self.pool).await?)
+    }
+
+    /// Ready To do tasks for the autopilot, in board order. A task is skipped after two autopilot runs that did not
+    /// finish it, until the human touches it again (comment, edit, review, answer…), so a failing task cannot loop.
+    pub async fn autopilot_candidates(&self, project_id: i64) -> Result<Vec<i64>> {
+        Ok(sqlx::query_scalar(&format!(
+            "SELECT id FROM tasks WHERE project_id = ? AND status = 'todo' AND {DEPS_DONE}
+               AND (SELECT COUNT(*) FROM agent_sessions s WHERE s.task_id = tasks.id AND s.started_by = 'autopilot'
+                      AND s.created_at >= COALESCE((SELECT MAX(e.created_at) FROM events e WHERE e.task_id = tasks.id AND e.author = 'human'), '')) < 2
+             ORDER BY rank, id"
+        ))
+        .bind(project_id)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
     /// Extends the lease when `agent` holds the task. Silently does nothing otherwise.
     pub async fn heartbeat(&self, id: i64, agent: &str) -> Result<()> {
         sqlx::query("UPDATE tasks SET lease_until = ? WHERE id = ? AND assignee = ? AND status IN ('in_progress','blocked')")
@@ -1103,8 +1131,20 @@ impl Store {
 
     // -------------------------------------------------------- agent sessions
 
-    pub async fn create_agent_session(&self, id: &str, worker: &str, project_id: i64, task_id: Option<i64>, title: &str, mode: &str, auto: bool) -> Result<AgentSession> {
-        sqlx::query("INSERT INTO agent_sessions (id, worker, project_id, task_id, title, mode, auto) VALUES (?,?,?,?,?,?,?)")
+    #[allow(clippy::too_many_arguments)]
+    pub async fn create_agent_session(
+        &self,
+        id: &str,
+        worker: &str,
+        project_id: i64,
+        task_id: Option<i64>,
+        title: &str,
+        mode: &str,
+        auto: bool,
+        role: &str,
+        started_by: &str,
+    ) -> Result<AgentSession> {
+        sqlx::query("INSERT INTO agent_sessions (id, worker, project_id, task_id, title, mode, auto, role, started_by) VALUES (?,?,?,?,?,?,?,?,?)")
             .bind(id)
             .bind(worker)
             .bind(project_id)
@@ -1112,9 +1152,112 @@ impl Store {
             .bind(title)
             .bind(mode)
             .bind(auto)
+            .bind(role)
+            .bind(started_by)
             .execute(&self.pool)
             .await?;
         self.agent_session(id).await
+    }
+
+    // ----------------------------------------------------------------- inbox
+
+    pub async fn inbox_add(&self, session_id: Option<&str>, task_id: Option<i64>, author: &str, body: &str) -> Result<InboxMessage> {
+        Ok(sqlx::query_as("INSERT INTO inbox (session_id, task_id, author, body) VALUES (?,?,?,?) RETURNING *")
+            .bind(session_id)
+            .bind(task_id)
+            .bind(author)
+            .bind(body)
+            .fetch_one(&self.pool)
+            .await?)
+    }
+
+    pub async fn inbox_pending_for_task(&self, task_id: i64) -> Result<i64> {
+        Ok(sqlx::query_scalar(
+            "SELECT COUNT(*) FROM inbox i LEFT JOIN agent_sessions s ON s.id = i.session_id
+             WHERE i.task_id = ? AND i.delivered_at IS NULL AND (i.session_id IS NULL OR s.status NOT IN ('ended','error'))",
+        ).bind(task_id).fetch_one(&self.pool).await?)
+    }
+
+    pub async fn inbox_delivered(&self, ids: &[i64], via: &str) -> Result<()> {
+        for id in ids {
+            sqlx::query("UPDATE inbox SET delivered_at = ?, delivered_via = ? WHERE id = ? AND delivered_at IS NULL")
+                .bind(now())
+                .bind(via)
+                .bind(id)
+                .execute(&self.pool)
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// Undelivered task-targeted messages (no live session took them) for tasks `agent` has claimed; marks them delivered.
+    pub async fn inbox_take_for_agent(&self, agent: &str, task_id: Option<i64>) -> Result<Vec<InboxMessage>> {
+        let msgs: Vec<InboxMessage> = sqlx::query_as(
+            "SELECT i.* FROM inbox i JOIN tasks t ON t.id = i.task_id
+             WHERE i.delivered_at IS NULL AND i.session_id IS NULL AND (t.assignee = ?1 OR i.task_id = ?2) ORDER BY i.id",
+        )
+        .bind(agent)
+        .bind(task_id)
+        .fetch_all(&self.pool)
+        .await?;
+        let ids: Vec<i64> = msgs.iter().map(|m| m.id).collect();
+        self.inbox_delivered(&ids, &format!("mcp:{agent}")).await?;
+        Ok(msgs)
+    }
+
+    /// Project events after the agent's cursor (at most `limit`), advancing the cursor. First call: only the last few.
+    pub async fn events_since_cursor(&self, agent: &str, project_id: i64, limit: i64) -> Result<Vec<Event>> {
+        let cursor: Option<i64> = sqlx::query_scalar("SELECT last_id FROM event_cursors WHERE agent = ? AND project_id = ?")
+            .bind(agent)
+            .bind(project_id)
+            .fetch_optional(&self.pool)
+            .await?;
+        let mut evs: Vec<Event> = match cursor {
+            Some(c) => sqlx::query_as(
+                "SELECT * FROM events WHERE project_id = ? AND id > ? AND kind NOT IN ('reorder') ORDER BY id LIMIT ?",
+            )
+            .bind(project_id)
+            .bind(c)
+            .bind(limit)
+            .fetch_all(&self.pool)
+            .await?,
+            None => {
+                let mut v: Vec<Event> = sqlx::query_as(
+                    "SELECT * FROM events WHERE project_id = ? AND kind NOT IN ('reorder') ORDER BY id DESC LIMIT 10",
+                )
+                .bind(project_id)
+                .fetch_all(&self.pool)
+                .await?;
+                v.reverse();
+                v
+            }
+        };
+        let last = match evs.last() {
+            Some(e) => e.id,
+            None if cursor.is_some() => return Ok(evs),
+            None => sqlx::query_scalar("SELECT COALESCE(MAX(id), 0) FROM events").fetch_one(&self.pool).await?,
+        };
+        sqlx::query("INSERT INTO event_cursors (agent, project_id, last_id) VALUES (?,?,?) ON CONFLICT(agent, project_id) DO UPDATE SET last_id = excluded.last_id")
+            .bind(agent)
+            .bind(project_id)
+            .bind(last)
+            .execute(&self.pool)
+            .await?;
+        evs.retain(|e| e.kind != "reorder");
+        Ok(evs)
+    }
+
+    pub async fn max_event_id(&self) -> Result<i64> {
+        Ok(sqlx::query_scalar("SELECT COALESCE(MAX(id), 0) FROM events").fetch_one(&self.pool).await?)
+    }
+
+    /// Project events with id > `after` (for dispatcher sessions).
+    pub async fn project_events_after(&self, project_id: i64, after: i64) -> Result<Vec<Event>> {
+        Ok(sqlx::query_as("SELECT * FROM events WHERE project_id = ? AND id > ? AND kind != 'reorder' ORDER BY id LIMIT 50")
+            .bind(project_id)
+            .bind(after)
+            .fetch_all(&self.pool)
+            .await?)
     }
 
     pub async fn agent_session(&self, id: &str) -> Result<AgentSession> {
@@ -1170,6 +1313,16 @@ impl Store {
         .bind(data.to_string())
         .fetch_one(&self.pool)
         .await?)
+    }
+
+    /// The last `n` transcript events of a session, oldest first.
+    pub async fn last_session_events(&self, session_id: &str, n: i64) -> Result<Vec<Value>> {
+        let rows: Vec<(String,)> = sqlx::query_as("SELECT data FROM session_events WHERE session_id = ? ORDER BY seq DESC LIMIT ?")
+            .bind(session_id)
+            .bind(n)
+            .fetch_all(&self.pool)
+            .await?;
+        Ok(rows.into_iter().rev().filter_map(|(d,)| serde_json::from_str(&d).ok()).collect())
     }
 
     pub async fn session_events(&self, session_id: &str, after: i64) -> Result<Vec<(i64, String)>> {

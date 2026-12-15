@@ -147,12 +147,32 @@ impl Server {
         if let Some(t) = args.get("task_id").and_then(Value::as_i64) {
             let _ = self.store.heartbeat(t, &self.agent).await;
         }
-        match self.dispatch(name, &args).await {
+        let mut r = match self.dispatch(name, &args).await {
             Ok(Reply::Json(v)) => json!({"content":[{"type":"text","text":serde_json::to_string_pretty(&v).unwrap_or_default()}],"isError":false}),
             Ok(Reply::Text(t)) => json!({"content":[{"type":"text","text":t}],"isError":false}),
             Ok(Reply::Content(c)) => json!({"content":c,"isError":false}),
             Err(e) => json!({"content":[{"type":"text","text":format!("Error: {e:#}")}],"isError":true}),
+        };
+        // Messages for this agent's tasks that no live session took (e.g. it runs in Zed): hand them over now.
+        let task = args.get("task_id").and_then(Value::as_i64);
+        if let Ok(msgs) = self.store.inbox_take_for_agent(&self.agent, task).await {
+            if !msgs.is_empty() {
+                let text = msgs
+                    .iter()
+                    .map(|m| format!("📨 Message from {} (task #{}; it does not mean stop: take it into account and carry on):\n{}", m.author, m.task_id.unwrap_or(0), m.body))
+                    .collect::<Vec<_>>()
+                    .join("\n\n");
+                if let Some(c) = r["content"].as_array_mut() {
+                    c.push(json!({"type": "text", "text": text}));
+                }
+            }
         }
+        r
+    }
+
+    async fn control(&self, op: &str, args: Value) -> Result<Reply> {
+        let socket = crate::hub::Hub::socket_path(&self.store);
+        Ok(Reply::Json(crate::hub::control(&socket, &self.agent, op, args).await?))
     }
 
     async fn dispatch(&self, name: &str, a: &Value) -> Result<Reply> {
@@ -161,7 +181,19 @@ impl Server {
         Ok(match name {
             "get_context" => {
                 let p = s.project(&req_str(a, "project")?).await?;
-                Reply::Json(s.context(&p, me).await?)
+                let mut ctx = s.context(&p, me).await?;
+                let agents: Vec<Value> = s
+                    .agent_sessions(Some(p.id), None, 50)
+                    .await?
+                    .into_iter()
+                    .filter(|x| !matches!(x.status.as_str(), "ended" | "error"))
+                    .map(|x| json!({"session_id": x.id, "machine": x.worker, "title": x.title, "task_id": x.task_id, "status": x.status, "started_by": x.started_by}))
+                    .collect();
+                if let Some(o) = ctx.as_object_mut() {
+                    o.insert("autopilot".into(), json!({"on": p.autopilot, "max_agents": p.autopilot_max}));
+                    o.insert("running_agents".into(), json!(agents));
+                }
+                Reply::Json(ctx)
             }
             "list_projects" => Reply::Json(json!(s.projects(opt_bool(a, "include_archived").unwrap_or(false)).await?)),
             "create_project" => {
@@ -250,6 +282,36 @@ impl Server {
                     self.notified()
                 ))
             }
+            "start_agent" | "agents" | "agent_output" | "message_agent" | "stop_agent" | "machines" => {
+                let mut args = a.clone();
+                if let Some(o) = args.as_object_mut() {
+                    o.remove("__progress");
+                }
+                return self.control(name, args).await;
+            }
+            "set_autopilot" => {
+                let p = s.project(&req_str(a, "project")?).await?;
+                let on = opt_bool(a, "on").unwrap_or(true);
+                let max = opt_i64(a, "max_agents").unwrap_or(p.autopilot_max);
+                s.set_autopilot(p.id, on, max).await?;
+                let text = if on { format!("🤖 Autopilot on (max {max})") } else { "🤖 Autopilot off".to_string() };
+                s.event(Some(p.id), None, "comment", me, &text, json!({"autopilot": on})).await?;
+                Reply::Text(format!("{text}. {}", if on { "Agents start within 30 seconds on online machines that have the project." } else { "Running agents finish their tasks; no new ones start." }))
+            }
+            "updates" => {
+                let p = s.project(&req_str(a, "project")?).await?;
+                let evs = s.events_since_cursor(me, p.id, 100).await?;
+                let lines: Vec<String> = evs
+                    .iter()
+                    .filter(|e| e.author != me)
+                    .map(|e| {
+                        let task = e.task_id.map(|t| format!("#{t} ")).unwrap_or_default();
+                        let body: String = e.body.chars().take(400).collect();
+                        format!("- [{}] {task}{} ({}): {}", e.created_at, e.kind, e.author, body.replace('\n', " ⏎ "))
+                    })
+                    .collect();
+                Reply::Text(if lines.is_empty() { "Nothing new.".into() } else { lines.join("\n") })
+            }
             "wait_for_answer" => {
                 let id = req_i64(a, "task_id")?;
                 // Default: wait up to 5 hours. The human may be away; blocking is cheap (no tokens).
@@ -263,6 +325,10 @@ impl Server {
                     if pending.is_empty() {
                         let qs = s.task_questions(id).await?;
                         break Reply::Json(json!({"all_answered": true, "questions": qs}));
+                    }
+                    if s.inbox_pending_for_task(id).await? > 0 {
+                        break Reply::Json(json!({"all_answered": false, "pending": pending,
+                            "hint": "A 📨 message for you arrived meanwhile (it is attached to this reply or follows it). Read it, act on it, then wait again if needed."}));
                     }
                     if std::time::Instant::now() >= deadline {
                         break Reply::Json(json!({"all_answered": false, "pending": pending,
@@ -514,6 +580,14 @@ fn tools() -> Vec<Value> {
         tool("update_memory", "Edit a memory entry or set its status (active, superseded, archived).", json!({"memory_id":{"type":"integer"}, "title":{"type":"string"}, "body":{"type":"string"}, "tags":{"type":"string"}, "status":{"type":"string","enum":["active","superseded","archived"]}}), &["memory_id"]),
         tool("write_handoff", "End of session: where you stopped and what is next, so a session on another machine can continue.", json!({"project": project, "summary":{"type":"string"}, "next_steps":{"type":"string"}, "task_id": task_id}), &["project","summary"]),
         tool("link_commit", "Link a git commit (and branch) to a task.", json!({"task_id": task_id, "sha":{"type":"string"}, "message":{"type":"string"}, "branch":{"type":"string"}, "url":{"type":"string"}}), &["task_id","sha","message"]),
+        tool("updates", "What happened in the project since you last asked (comments, questions, progress, finished tasks, agent activity). As a dispatcher call it at the start of every reply to the human.", json!({"project": project}), &["project"]),
+        tool("set_autopilot", "Turn the project's autopilot on or off. On: the server keeps up to max_agents agents working on To do tasks (top first) on online machines, without permission prompts, each in its own worktree; finished work goes to review. Only when the human asks.", json!({"project": project, "on":{"type":"boolean"}, "max_agents":{"type":"integer","minimum":1,"maximum":10}}), &["project","on"]),
+        tool("machines", "Machines (workers) that can run agents: online, has the project checked out, live sessions.", json!({"project": project}), &[]),
+        tool("start_agent", "Dispatcher: start a Claude Code agent on a machine to work on a task (own branch + git worktree). Returns at once with the session id; the agent reports through harnessr. Ask the human before starting more than 3.", json!({"project": project, "task_id": task_id, "machine":{"type":"string","description":"Worker name; default: the online one with the project and the fewest sessions"}, "prompt":{"type":"string","description":"Instructions; default: claim the task, work on it, finish it"}, "mode":{"type":"string","enum":["default","acceptEdits","plan","bypassPermissions"],"description":"Permission mode, default bypassPermissions (no prompts; the agent works in its own worktree)"}, "model":{"type":"string"}, "worktree":{"type":"boolean","description":"Default true"}}), &["project"]),
+        tool("agents", "Dispatcher: agent sessions (live first) with status, whether one waits for a permission, the tail of its output and its web link.", json!({"project": project}), &[]),
+        tool("agent_output", "Dispatcher: the recent transcript of an agent session (its messages, tool calls, prompts).", json!({"session_id":{"type":"string"}}), &["session_id"]),
+        tool("message_agent", "Tell a running agent something without stopping it: it gets the message at its next tool call (or as a new prompt when idle). Target a session, or a task (whoever works on it, also in Zed). interrupt=true cancels its current step first.", json!({"session_id":{"type":"string"}, "task_id": task_id, "text":{"type":"string"}, "interrupt":{"type":"boolean"}}), &["text"]),
+        tool("stop_agent", "Dispatcher: end an agent session.", json!({"session_id":{"type":"string"}}), &["session_id"]),
         tool("report_usage", "Add token usage / cost spent on a task (if known).", json!({"task_id": task_id, "input_tokens":{"type":"integer"}, "output_tokens":{"type":"integer"}, "cost_usd":{"type":"number"}}), &["task_id"]),
     ]
 }
@@ -533,6 +607,10 @@ Workflow:
 6. finish_task with a summary (what, how to verify). Review feedback comes back as a 'review' event and the task returns to todo.
 7. Record lasting decisions/conventions/gotchas with add_memory (search_memory first to avoid duplicates; use supersedes when one changes).
 8. Before the session ends, write_handoff.
+
+Messages marked 📨 (from the human or a dispatcher) can arrive with any tool result while you work. They do not mean stop: take them into account and carry on.
+
+Other agents: get_context shows whether the project's autopilot is on and which agents are running. With autopilot on, To do tasks are picked up by agents automatically: do not start agents for them and do not claim them yourself unless the human asks. You may also hand work to agents on your own when it helps (several independent tasks, long work while you keep talking with the human) — no special request from the human needed: create or pick the task and start_agent; you then stay free to talk. While agents are running, call updates(project) at the start of each reply and tell the human what needs them (questions, reviews, finished tasks, failures). Pass the human's remarks about an agent's work to it with message_agent (a human comment on a task already reaches the agent on it).
 
 The human often writes Slovak/Czech shorthand: "zober (si) ďalší task" / "vezmi další task" = claim_next and work on it; "pracuj na #12" / "zober #12" = claim_task 12; "čo je rozrobené?" / "stav" = get_context and summarize; "zapíš si / zapamätaj si" = add_memory; "končím" / "odovzdaj" = post_progress + write_handoff (release tasks you will not continue). Never reorder the To do column unless asked.
 
