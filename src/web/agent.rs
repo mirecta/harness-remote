@@ -168,6 +168,13 @@ pub async fn session_action(State(app): State<App>, Path((id, action)): Path<(St
         if !matches!(s.status.as_str(), "ended" | "error") {
             return Err(anyhow::anyhow!("session is still running").into());
         }
+        // Someone already started a new one on this task (another tab, a dispatcher): go there instead.
+        if let Some(t) = s.task_id {
+            let live = app.store.agent_sessions(None, Some(t), 20).await?;
+            if let Some(l) = live.iter().find(|l| !matches!(l.status.as_str(), "ended" | "error") && l.role == s.role) {
+                return Ok(Json(json!({"id": l.id})).into_response());
+            }
+        }
         let project = app.store.project_by_id(s.project_id).await?;
         let task = match s.task_id {
             Some(t) => Some(app.store.task(t).await?),
