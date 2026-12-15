@@ -219,3 +219,62 @@ document.querySelectorAll("form.machine-add").forEach((form) => {
   });
   if (form.dataset.running) { show({ state: "running" }); poll(); }
 });
+
+// Lightbox: image thumbnails open in an overlay; ←/→ (or swipe) walk through every image on the page.
+(() => {
+  let box = null, list = [], at = 0, sx = null;
+  const build = () => {
+    box = document.createElement("div");
+    box.className = "lightbox";
+    box.innerHTML = `<figure><img alt=""><figcaption><span class="lb-cap"></span><span class="lb-n muted"></span>
+      <a class="lb-orig" target="_blank" title="Original">↗</a></figcaption></figure>
+      <button type="button" class="lb-prev" aria-label="Previous">‹</button><button type="button" class="lb-next" aria-label="Next">›</button>
+      <button type="button" class="lb-close" aria-label="Close">✕</button>`;
+    document.body.appendChild(box);
+    box.addEventListener("click", (e) => {
+      if (e.target.closest(".lb-prev")) show(at - 1);
+      else if (e.target.closest(".lb-next")) show(at + 1);
+      else if (e.target.closest(".lb-close") || e.target === box || e.target.tagName === "FIGURE") close();
+      else if (e.target.tagName === "IMG") box.classList.toggle("zoom");
+    });
+    box.addEventListener("touchstart", (e) => { sx = e.touches[0].clientX; }, { passive: true });
+    box.addEventListener("touchend", (e) => {
+      if (sx === null) return;
+      const dx = e.changedTouches[0].clientX - sx; sx = null;
+      if (Math.abs(dx) > 50) show(at + (dx < 0 ? 1 : -1));
+    });
+  };
+  const show = (i) => {
+    if (!list.length) return;
+    at = (i + list.length) % list.length;
+    const a = list[at];
+    box.classList.remove("zoom");
+    box.querySelector("img").src = a.href;
+    box.querySelector(".lb-cap").textContent = a.title || a.querySelector("img")?.alt || "";
+    box.querySelector(".lb-n").textContent = list.length > 1 ? `${at + 1} / ${list.length}` : "";
+    box.querySelector(".lb-orig").href = a.href;
+    box.querySelectorAll(".lb-prev, .lb-next").forEach((b) => (b.hidden = list.length < 2));
+    // Preload the neighbours so flipping is instant.
+    for (const d of [1, -1]) { const n = list[(at + d + list.length) % list.length]; if (n) new Image().src = n.href; }
+  };
+  const close = () => { box.classList.remove("open"); document.body.classList.remove("lb-on"); };
+  document.addEventListener("click", (e) => {
+    const a = e.target.closest("a.thumb");
+    if (!a || e.ctrlKey || e.metaKey || e.shiftKey || e.button !== 0) return;
+    e.preventDefault();
+    if (!box) build();
+    // Every image on the page once, in page order (the same file can show up in the gallery and the timeline).
+    const seen = new Set();
+    list = [...document.querySelectorAll("a.thumb")].filter((t) => !seen.has(t.href) && seen.add(t.href));
+    box.classList.add("open"); document.body.classList.add("lb-on");
+    show(list.findIndex((t) => t.href === a.href));
+  });
+  document.addEventListener("keydown", (e) => {
+    if (!box?.classList.contains("open")) return;
+    if (e.key === "Escape") close();
+    else if (e.key === "ArrowLeft") show(at - 1);
+    else if (e.key === "ArrowRight") show(at + 1);
+    else return;
+    e.preventDefault();
+  });
+})();

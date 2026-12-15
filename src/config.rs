@@ -38,7 +38,7 @@ impl Default for Config {
             data_dir: PathBuf::from("/var/lib/harnessr"),
             bind: "127.0.0.1:8890".into(),
             base_url: "http://localhost:8890".into(),
-            lease_minutes: 30,
+            lease_minutes: 180,
             agent_image_max_px: 1568,
             ssh_command: "ssh server harnessr".into(),
             notify: NotifyConfig::default(),
