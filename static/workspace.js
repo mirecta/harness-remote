@@ -589,7 +589,7 @@
         // An ended session cannot continue: start a new one like it and go there.
         const btn = $("#ws-send");
         btn.disabled = true;
-        try { const r = await postJSON(`/api/sessions/${SID}/restart`, { text }); location.href = `/s/${r.id}`; }
+        try { const r = await postJSON(`/api/sessions/${SID}/restart`, { text, mode: modeEl ? modeEl.value : "", model: modelEl && !modelEl.hidden ? modelEl.value : "" }); location.href = `/s/${r.id}`; }
         catch (err) { btn.disabled = false; add(errBox(err.message)); }
         return;
       }
@@ -606,8 +606,9 @@
     promptEl.addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); $("#composer").requestSubmit(); } });
     $("#ws-cancel").addEventListener("click", () => postJSON(`/api/sessions/${SID}/cancel`).catch((e) => add(errBox(e.message))));
     $("#ws-stop").addEventListener("click", () => { if (confirm(T("ws.stop_confirm"))) postJSON(`/api/sessions/${SID}/stop`).catch((e) => add(errBox(e.message))); });
-    modelEl && modelEl.addEventListener("change", () => postJSON(`/api/sessions/${SID}/model`, { model: modelEl.value }).catch((e) => add(errBox(e.message))));
-    modeEl && modeEl.addEventListener("change", () => postJSON(`/api/sessions/${SID}/mode`, { mode: modeEl.value }).catch((e) => add(errBox(e.message))));
+    const live = () => curStatus !== "ended" && curStatus !== "error"; // ended: the choice applies to the new session
+    modelEl && modelEl.addEventListener("change", () => live() && postJSON(`/api/sessions/${SID}/model`, { model: modelEl.value }).catch((e) => add(errBox(e.message))));
+    modeEl && modeEl.addEventListener("change", () => live() && postJSON(`/api/sessions/${SID}/mode`, { mode: modeEl.value }).catch((e) => add(errBox(e.message))));
     setTimeout(() => { if (!treeLoaded) { treeLoaded = true; loadTree(); loadStatus(); } }, 2500);
   }
 

@@ -182,10 +182,11 @@ pub async fn session_action(State(app): State<App>, Path((id, action)): Path<(St
             text
         };
         let worktree = s.cwd.contains("/harnessr-worktrees/");
-        let mode = if s.mode.is_empty() { "default" } else { &s.mode };
+        let mode = body["mode"].as_str().filter(|m| !m.is_empty()).unwrap_or(if s.mode.is_empty() { "default" } else { &s.mode });
+        let model = body["model"].as_str().unwrap_or("");
         let new = app
             .hub
-            .start_session(&s.worker, &project.slug, task.as_ref(), mode, "", worktree, &prompt, false, &s.role, "human")
+            .start_session(&s.worker, &project.slug, task.as_ref(), mode, model, worktree, &prompt, false, &s.role, "human")
             .await?;
         return Ok(Json(json!({"id": new.id})).into_response());
     }
