@@ -27,7 +27,7 @@
         {% if session.auto %}<span class="chip">⚡ {{ t("sess.auto") }}</span>{% endif %}
         <span class="badge ss-{{ session.status }}" id="ws-status" data-status="{{ session.status }}">{{ t("ws.status." ~ session.status) }}</span>
         <select id="ws-mode" title="{{ t("sess.mode") }}">
-          {% for md in ["default", "acceptEdits", "plan", "bypassPermissions"] %}
+          {% for md in ["default", "acceptEdits", "plan", "dontAsk", "bypassPermissions"] %}
           <option value="{{ md }}" {% if md == session.mode %}selected{% endif %}>{{ t("mode." ~ md) }}</option>
           {% endfor %}
         </select>
