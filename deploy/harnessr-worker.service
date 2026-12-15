@@ -7,6 +7,8 @@ After=network-online.target
 
 [Service]
 ExecStart=%h/.local/bin/harnessr worker
+# agents create files with normal permissions even where the login umask is 002
+UMask=0022
 Restart=always
 RestartSec=5
 # claude, node, git and ssh must be on PATH
