@@ -14,7 +14,6 @@
       {% if project.repo_url %}<a href="{{ project.repo_url }}" target="_blank">⎇ Repo</a>{% endif %}
       <a href="/p/{{ project.slug }}/files">{{ t("sess.files") }}</a>
     </div>
-    {{ m.sessions_list(sessions) }}
   </div>
   <div class="row">
     <details class="pop right autopilot{% if project.autopilot %} on{% endif %}">
@@ -89,14 +88,6 @@
 
 {% if project.description %}<details class="desc"><summary class="muted small">{{ t("board.project_desc") }}</summary><div class="md">{{ project.description|markdown }}</div></details>{% endif %}
 
-{% if handoff %}
-<div class="handoff small">
-  <strong>{{ t("board.last_handoff") }}</strong> · {{ m.author(handoff.author) }} · {{ handoff.created_at|ago }}
-  <div class="md">{{ handoff.summary|markdown }}</div>
-  {% if handoff.next_steps %}<div class="md"><strong>{{ t("board.next") }}</strong> {{ handoff.next_steps|markdown }}</div>{% endif %}
-</div>
-{% endif %}
-
 <p class="muted small board-hint">{{ t("board.drag_hint") }}</p>
 <div class="board" data-board>
 {% for col in columns %}
@@ -110,4 +101,24 @@
 {% endfor %}
 </div>
 {% if cancelled %}<p class="muted small">{{ t("board.cancelled_hidden", n=cancelled) }}</p>{% endif %}
+
+{# Less important, so below the board and folded. #}
+<div class="board-extra">
+{% if sessions %}
+{% set ns = namespace(live=0) %}{% for s in sessions %}{% if s.status not in ["ended", "error"] %}{% set ns.live = ns.live + 1 %}{% endif %}{% endfor %}
+<details class="fold">
+  <summary><strong>{{ t("sess.title") }}</strong> <span class="muted small">{{ sessions|length }}{% if ns.live %} · <span class="badge ss-running">{{ ns.live }} {{ t("ws.status.running") }}</span>{% endif %}</span></summary>
+  {{ m.sessions_list(sessions) }}
+</details>
+{% endif %}
+{% if handoff %}
+<details class="fold">
+  <summary><strong>{{ t("board.last_handoff") }}</strong> <span class="muted small">· {{ handoff.author }} · {{ handoff.created_at|ago }}</span></summary>
+  <div class="handoff small">
+    <div class="md">{{ handoff.summary|replace("\\n", "\n")|markdown }}</div>
+    {% if handoff.next_steps %}<div class="md"><strong>{{ t("board.next") }}</strong> {{ handoff.next_steps|replace("\\n", "\n")|markdown }}</div>{% endif %}
+  </div>
+</details>
+{% endif %}
+</div>
 {% endblock %}

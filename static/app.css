@@ -254,6 +254,10 @@ ul.deps { list-style: none; padding: 0; margin: 0; } ul.deps li { margin: .3rem 
   border-radius: var(--radius); padding: .8rem 1.1rem; margin: .8rem 0;
 }
 .handoff { background: var(--bg-elev); border: 1px dashed var(--line-strong); border-radius: var(--radius); padding: .6rem 1.1rem; margin: .8rem 0; }
+.board-extra { margin-top: 1.5rem; display: flex; flex-direction: column; gap: .5rem; max-width: 60rem; }
+.fold > summary { cursor: pointer; padding: .4rem .2rem; list-style-position: inside; }
+.fold > summary:hover strong { color: var(--accent); }
+.fold .sessions { max-width: 40rem; }
 .handoff .md p { margin: .3rem 0; }
 .desc-box { background: var(--bg-elev); border: 1px solid var(--line); border-radius: var(--radius); padding: .5rem 1.4rem; box-shadow: var(--shadow-sm); }
 
