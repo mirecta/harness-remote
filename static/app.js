@@ -65,10 +65,12 @@ document.querySelectorAll("[data-drop]").forEach((zone) => {
   });
 });
 
-// Avoid double submits.
+// Avoid double submits of forms that leave the page (not ones handled in JS, like the chat composer).
 document.querySelectorAll("form").forEach((f) =>
-  f.addEventListener("submit", () => setTimeout(() =>
-    f.querySelectorAll("button").forEach((b) => (b.disabled = true)), 0)));
+  f.addEventListener("submit", (e) => setTimeout(() => {
+    if (e.defaultPrevented) return;
+    f.querySelectorAll("button").forEach((b) => (b.disabled = true));
+  }, 0)));
 
 // Live refresh: reload when something changed and the user is not typing.
 (async () => {
