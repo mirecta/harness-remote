@@ -346,17 +346,20 @@
     const tools = new Map(), perms = new Map();
     let assistant = null, assistantText = "", thought = null, thoughtText = "", planEl = null, lastSeq = 0;
     const nearBottom = () => log.scrollHeight - log.scrollTop - log.clientHeight < 120;
+    // Follow the end of the chat (also while the history replays after load) until the user scrolls up.
+    let follow = true;
     // ↓ button: shown when scrolled up from the end of the chat.
     const bottomBtn = $("#ws-bottom");
     const syncBottom = () => {
+      if (follow) log.scrollTop = log.scrollHeight;
       if (!bottomBtn) return;
       bottomBtn.hidden = nearBottom();
       bottomBtn.style.bottom = ($("#composer").offsetHeight + 16) + "px";
     };
-    log.addEventListener("scroll", syncBottom, { passive: true });
+    log.addEventListener("scroll", () => { follow = nearBottom(); syncBottom(); }, { passive: true });
     new ResizeObserver(syncBottom).observe(log);
     new MutationObserver(syncBottom).observe(log, { childList: true, subtree: true, characterData: true });
-    bottomBtn && bottomBtn.addEventListener("click", () => log.scrollTo({ top: log.scrollHeight, behavior: "smooth" }));
+    bottomBtn && bottomBtn.addEventListener("click", () => { follow = true; log.scrollTo({ top: log.scrollHeight, behavior: "smooth" }); });
     // Other adapter options (effort, fast, …): one picker each, "Name: value".
     const cfgBox = $("#ws-config"), cfgEls = new Map();
     const renderConfig = (list) => {
@@ -378,8 +381,8 @@
         cfgEls.set(c.id, sel); cfgBox.appendChild(sel);
       }
     };
-    const add = (node) => { const stick = nearBottom(); log.append(node); if (stick) log.scrollTop = log.scrollHeight; };
-    const flushAssistant = () => { if (assistant) { const stick = nearBottom(); assistant.innerHTML = md(assistantText); if (stick) log.scrollTop = log.scrollHeight; } };
+    const add = (node) => log.append(node);
+    const flushAssistant = () => { if (assistant) assistant.innerHTML = md(assistantText); };
     const breakText = () => { if (raf) { cancelAnimationFrame(raf); raf = 0; } flushAssistant(); assistant = null; assistantText = ""; thought = null; thoughtText = ""; };
     let raf = 0;
     const renderAssistant = () => { if (raf) return; raf = requestAnimationFrame(() => { raf = 0; flushAssistant(); }); };
