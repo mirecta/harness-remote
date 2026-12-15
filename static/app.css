@@ -389,8 +389,10 @@ main.ws-main { max-width: none; padding: 0; }
 .chat-log { flex: 1; overflow-y: auto; padding: 1rem 1.1rem 2rem; display: flex; flex-direction: column; gap: .7rem; }
 .chat-log > * { flex-shrink: 0; }
 .to-bottom { position: absolute; right: 1.4rem; bottom: 9.5rem; z-index: 5; width: 2.6rem; height: 2.6rem; border-radius: 50%;
-  padding: 0; font-size: 1.25rem; line-height: 1; background: var(--accent); color: var(--on-accent); border: none;
+  padding: 0; margin: 0; display: flex; align-items: center; justify-content: center; line-height: 0; background: var(--accent); color: var(--on-accent); border: none;
   box-shadow: 0 4px 14px rgba(0, 0, 0, .35); cursor: pointer; }
+.to-bottom[hidden] { display: none; }
+.to-bottom svg { display: block; }
 .to-bottom:hover { background: var(--accent-strong); }
 .composer { border-top: 1px solid var(--line); padding: .7rem .9rem; background: var(--bg-elev); display: flex; flex-direction: column; gap: .5rem; }
 .composer-opts { flex-wrap: wrap; }
