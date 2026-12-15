@@ -379,6 +379,9 @@ impl Hub {
         };
         let kind = ev["kind"].as_str().unwrap_or("");
         match kind {
+            // An ended session stays ended: a killed agent's last turn may still report "idle" afterwards.
+            "status" if ev["status"] != "ended" && ev["status"] != "error"
+                && self.store.agent_session(session).await.is_ok_and(|s| matches!(s.status.as_str(), "ended" | "error")) => {}
             "status" => {
                 let _ = self
                     .store
