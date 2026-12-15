@@ -98,8 +98,10 @@ main.narrow { max-width: 440px; }
 label.check, .stack label.check { flex-direction: row; align-items: center; gap: .5rem; color: var(--text); font-size: .9rem; font-weight: 450; cursor: pointer; }
 form.inline { display: inline; }
 .head { margin-bottom: .8rem; }
-.crumbs { margin-bottom: .2rem; }
-.crumbs a { color: var(--muted); } .crumbs a:hover { color: var(--text); }
+.crumbs { margin-bottom: .6rem; font-size: .95rem !important; }
+.crumbs a { display: inline-flex; align-items: center; gap: .35rem; padding: .35rem .8rem; border: 1px solid var(--line);
+  border-radius: 999px; background: var(--bg-elev); color: var(--text); font-weight: 600; text-decoration: none; }
+.crumbs a:hover { border-color: var(--accent); color: var(--accent); }
 section { margin-bottom: .4rem; }
 
 /* ------------------------------------------------------------------ forms */
