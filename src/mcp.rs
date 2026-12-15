@@ -13,8 +13,19 @@ const PROTOCOL_VERSIONS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
 
 pub async fn run(store: Store, agent: String) -> Result<()> {
     let mut lines = BufReader::new(tokio::io::stdin()).lines();
-    let mut out = tokio::io::stdout();
-    let server = Server { store, agent };
+    // All output goes through one writer task: requests run concurrently (wait_for_answer can block
+    // for hours) and send their responses and progress notifications whenever they are ready.
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Value>();
+    let writer = tokio::spawn(async move {
+        let mut out = tokio::io::stdout();
+        while let Some(v) = rx.recv().await {
+            if write(&mut out, &v).await.is_err() {
+                break;
+            }
+        }
+    });
+    let server = std::sync::Arc::new(Server { store, agent, out: tx.clone() });
+    let inflight: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, tokio::task::AbortHandle>>> = Default::default();
     while let Some(line) = lines.next_line().await? {
         if line.trim().is_empty() {
             continue;
@@ -22,7 +33,7 @@ pub async fn run(store: Store, agent: String) -> Result<()> {
         let msg: Value = match serde_json::from_str(&line) {
             Ok(v) => v,
             Err(e) => {
-                write(&mut out, &json!({"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":format!("parse error: {e}")}})).await?;
+                let _ = tx.send(json!({"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":format!("parse error: {e}")}}));
                 continue;
             }
         };
@@ -31,11 +42,48 @@ pub async fn run(store: Store, agent: String) -> Result<()> {
             other => vec![other],
         };
         for m in batch {
-            if let Some(resp) = server.handle(m).await {
-                write(&mut out, &resp).await?;
+            // The client gave up on a request (e.g. the user pressed stop): abort it.
+            if m.get("method").and_then(Value::as_str) == Some("notifications/cancelled") {
+                if let Some(rid) = m.pointer("/params/requestId") {
+                    if let Some(h) = inflight.lock().unwrap().remove(&rid.to_string()) {
+                        h.abort();
+                    }
+                }
+                continue;
             }
+            let key = m.get("id").map(|v| v.to_string());
+            let (server, tx, inflight2) = (server.clone(), tx.clone(), inflight.clone());
+            let k2 = key.clone();
+            let (ready_tx, ready_rx) = tokio::sync::oneshot::channel::<()>();
+            let task = tokio::spawn(async move {
+                let _ = ready_rx.await;
+                if let Some(resp) = server.handle(m).await {
+                    let _ = tx.send(resp);
+                }
+                if let Some(k) = k2 {
+                    inflight2.lock().unwrap().remove(&k);
+                }
+            });
+            if let Some(k) = key {
+                inflight.lock().unwrap().insert(k, task.abort_handle());
+            }
+            let _ = ready_tx.send(());
         }
     }
+    // stdin closed: give quick requests a moment to finish, abort long waits, then exit.
+    drop(tx);
+    drop(server);
+    for _ in 0..100 {
+        if inflight.lock().unwrap().is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    let pending: Vec<_> = inflight.lock().unwrap().drain().map(|(_, h)| h).collect();
+    for h in pending {
+        h.abort();
+    }
+    let _ = writer.await;
     Ok(())
 }
 
@@ -50,6 +98,7 @@ async fn write(out: &mut tokio::io::Stdout, v: &Value) -> Result<()> {
 struct Server {
     store: Store,
     agent: String,
+    out: tokio::sync::mpsc::UnboundedSender<Value>,
 }
 
 impl Server {
@@ -91,7 +140,10 @@ impl Server {
 
     async fn call(&self, params: &Value) -> Value {
         let name = params.get("name").and_then(Value::as_str).unwrap_or("");
-        let args = params.get("arguments").cloned().unwrap_or(json!({}));
+        let mut args = params.get("arguments").cloned().unwrap_or(json!({}));
+        if let (Some(tok), Some(o)) = (params.pointer("/_meta/progressToken"), args.as_object_mut()) {
+            o.insert("__progress".into(), tok.clone());
+        }
         if let Some(t) = args.get("task_id").and_then(Value::as_i64) {
             let _ = self.store.heartbeat(t, &self.agent).await;
         }
@@ -193,15 +245,19 @@ impl Server {
                 let q = s.ask(req_i64(a, "task_id")?, me, &req_str(a, "question")?, &vec_str(a, "options")).await?;
                 Reply::Text(format!(
                     "Question #{} sent{} and the task is now 'blocked'. Continue with other work that does not depend on the answer, \
-                     or call wait_for_answer with task_id to wait for it.",
+                     or, when nothing else is left, call wait_for_answer with task_id: it blocks (up to hours) until the human answers. Do not end your turn just to wait.",
                     q.id,
                     self.notified()
                 ))
             }
             "wait_for_answer" => {
                 let id = req_i64(a, "task_id")?;
-                let timeout = opt_i64(a, "timeout_seconds").unwrap_or(240).clamp(5, 600);
-                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(timeout as u64);
+                // Default: wait up to 5 hours. The human may be away; blocking is cheap (no tokens).
+                let timeout = opt_i64(a, "timeout_seconds").unwrap_or(5 * 3600).clamp(5, 12 * 3600);
+                let start = std::time::Instant::now();
+                let deadline = start + std::time::Duration::from_secs(timeout as u64);
+                let progress = a.get("__progress").cloned();
+                let mut tick = 0u64;
                 loop {
                     let pending: Vec<_> = s.task_questions(id).await?.into_iter().filter(|q| q.answer.is_none()).collect();
                     if pending.is_empty() {
@@ -213,6 +269,14 @@ impl Server {
                             "hint": "Still unanswered. Do other work or call wait_for_answer again."}));
                     }
                     let _ = s.heartbeat(id, me).await;
+                    tick += 1;
+                    // Every 30 s: a progress notification keeps the client and the SSH connection alive.
+                    if let (Some(tok), true) = (&progress, tick % 6 == 0) {
+                        let waited = start.elapsed().as_secs();
+                        let _ = self.out.send(json!({"jsonrpc":"2.0","method":"notifications/progress","params":{
+                            "progressToken": tok, "progress": waited, "total": timeout,
+                            "message": format!("waiting for the human's answer ({} min)", waited / 60)}}));
+                    }
                     tokio::time::sleep(std::time::Duration::from_secs(5)).await;
                 }
             }
@@ -437,7 +501,7 @@ fn tools() -> Vec<Value> {
         tool("post_progress", "Record progress on a task the human can follow; optionally check off criteria ids.", json!({"task_id": task_id, "message":{"type":"string","description":"Markdown"}, "check_criteria":{"type":"array","items":{"type":"integer"}}}), &["task_id","message"]),
         tool("check_criterion", "Check (or uncheck with done=false) an acceptance criterion.", json!({"task_id": task_id, "criterion_id":{"type":"integer"}, "done":{"type":"boolean"}}), &["task_id","criterion_id"]),
         tool("ask_question", "Ask the human a question; they get a push notification and the task becomes blocked until answered.", json!({"task_id": task_id, "question":{"type":"string"}, "options":{"type":"array","items":{"type":"string"},"description":"Optional suggested answers"}}), &["task_id","question"]),
-        tool("wait_for_answer", "Wait (up to timeout_seconds, default 240) until all questions on the task are answered.", json!({"task_id": task_id, "timeout_seconds":{"type":"integer"}}), &["task_id"]),
+        tool("wait_for_answer", "Block until all questions on the task are answered (default up to 5 hours; timeout_seconds max 43200). The human answers on the web, often much later, so prefer waiting over ending your turn.", json!({"task_id": task_id, "timeout_seconds":{"type":"integer"}}), &["task_id"]),
         tool("finish_task", "Work is done: all criteria must be checked. Moves the task to human review (or done). Attach screenshots first for UI work.", json!({"task_id": task_id, "summary":{"type":"string","description":"What was done, how, how to verify (markdown)"}}), &["task_id","summary"]),
         tool("release_task", "Give a task back (cannot or should not continue).", json!({"task_id": task_id, "reason":{"type":"string"}}), &["task_id","reason"]),
         tool("set_status", "Force a status (e.g. cancelled). Prefer claim/finish/release.", json!({"task_id": task_id, "status":{"type":"string","enum":["todo","in_progress","blocked","review","done","cancelled"]}, "note":{"type":"string"}}), &["task_id","status"]),
@@ -464,7 +528,7 @@ Workflow:
 1. At the start of a session call get_context(project). Follow its memory (decisions, conventions, gotchas) and read the last handoff and recent human feedback.
 2. Before working on a task, claim_task (or claim_next, which takes the top of the To do column — the human orders that column by priority). Read it with get_task; look at every image attachment with view_attachment (mockups, references, review screenshots).
 3. While working: post_progress at meaningful steps, check acceptance criteria as you meet them, link_commit for commits (suggested branch task/<id>-<slug>). Your lease lasts a limited time and is renewed by any call with the task_id.
-4. Unsure about a product/design decision? ask_question instead of guessing, then continue elsewhere or wait_for_answer.
+4. Unsure about a product/design decision? ask_question instead of guessing, then continue with work that does not depend on the answer; when nothing is left, call wait_for_answer (it blocks for up to hours until the human answers on the web) instead of ending your turn.
 5. UI / graphics work: take screenshots of the result and upload them (see below) before finish_task, so the human can review visually.
 6. finish_task with a summary (what, how to verify). Review feedback comes back as a 'review' event and the task returns to todo.
 7. Record lasting decisions/conventions/gotchas with add_memory (search_memory first to avoid duplicates; use supersedes when one changes).

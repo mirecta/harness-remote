@@ -99,6 +99,15 @@
               <div class="row">
                 <button class="primary" type="submit">{{ t("ws.commit") }}</button>
                 <button type="button" id="push-btn">{{ t("ws.push") }}</button>
+                <button type="button" id="pull-btn" title="git pull --ff-only">{{ t("ws.pull") }}</button>
+                <button type="button" id="fetch-btn" title="git fetch --prune">{{ t("ws.fetch") }}</button>
+              </div>
+              <div class="merge-box" id="merge-box" hidden>
+                <p class="small" id="merge-info"></p>
+                <div class="row">
+                  <button type="button" class="primary" id="merge-btn"></button>
+                  <label class="small"><input type="checkbox" id="merge-push" checked> <span id="merge-push-label"></span></label>
+                </div>
               </div>
               <pre class="git-out small" id="git-out" hidden></pre>
             </form>

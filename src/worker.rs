@@ -476,7 +476,69 @@ async fn handle(st: &Arc<State>, method: &str, p: &Value) -> Result<Value> {
         }
         "git.status" => {
             let root = root(st, p)?;
-            git_status(&root).await
+            let mut v = git_status(&root).await?;
+            // A task worktree: how far its branch is from the branch checked out in the main repo.
+            if let Ok(proj) = project(st, p["project"].as_str().unwrap_or("")) {
+                if !same_dir(&root, &proj.path) {
+                    if let Ok(base) = git(&proj.path, &["rev-parse", "--abbrev-ref", "HEAD"]).await {
+                        let base = base.trim().to_string();
+                        let branch = v["branch"].as_str().unwrap_or("").to_string();
+                        let unmerged = git(&root, &["rev-list", "--count", &format!("{base}..HEAD")]).await.ok().and_then(|n| n.trim().parse::<i64>().ok());
+                        if branch != base && !branch.is_empty() && branch != "HEAD" {
+                            v["base"] = json!(base);
+                            v["unmerged"] = json!(unmerged);
+                        }
+                    }
+                }
+            }
+            Ok(v)
+        }
+        "git.fetch" => {
+            let root = root(st, p)?;
+            let out = git(&root, &["fetch", "--prune"]).await?;
+            Ok(json!({"output": if out.trim().is_empty() { "fetch: ok".to_string() } else { out }}))
+        }
+        "git.pull" => {
+            let root = root(st, p)?;
+            let out = git(&root, &["pull", "--ff-only"]).await?;
+            Ok(json!({"output": out}))
+        }
+        "git.merge" => {
+            // Merge the task branch (checked out in a worktree) into the branch of the main repo checkout.
+            let root = root(st, p)?;
+            let proj = project(st, p["project"].as_str().unwrap_or(""))?;
+            if same_dir(&root, &proj.path) {
+                bail!("this is the main checkout, there is no task branch to merge");
+            }
+            let branch = git(&root, &["rev-parse", "--abbrev-ref", "HEAD"]).await?.trim().to_string();
+            if branch == "HEAD" {
+                bail!("the worktree is not on a branch");
+            }
+            if !git(&root, &["status", "--porcelain", "--untracked-files=no"]).await?.trim().is_empty() {
+                bail!("the task branch has uncommitted changes: commit them first");
+            }
+            if !git(&proj.path, &["status", "--porcelain", "--untracked-files=no"]).await?.trim().is_empty() {
+                bail!("the main checkout ({}) has uncommitted changes: commit or stash them on that PC first", proj.path.display());
+            }
+            let base = git(&proj.path, &["rev-parse", "--abbrev-ref", "HEAD"]).await?.trim().to_string();
+            let msg = format!("Merge branch '{branch}' into {base}");
+            let mut out = match git(&proj.path, &["merge", "--no-ff", "-m", &msg, &branch]).await {
+                Ok(o) => o,
+                Err(e) => {
+                    let conflicts = git(&proj.path, &["diff", "--name-only", "--diff-filter=U"]).await.unwrap_or_default();
+                    let _ = git(&proj.path, &["merge", "--abort"]).await;
+                    if conflicts.trim().is_empty() {
+                        return Err(e);
+                    }
+                    bail!("merge conflicts, nothing was changed (merge aborted). Conflicting files:\n{}\nResolve them on the task branch (e.g. ask the agent to merge {base} into it), then try again.", conflicts.trim());
+                }
+            };
+            if p["push"].as_bool().unwrap_or(false) {
+                out.push_str("\n");
+                out.push_str(&git(&proj.path, &["push", "origin", "HEAD"]).await?);
+            }
+            let sha = git(&proj.path, &["rev-parse", "--short", "HEAD"]).await?.trim().to_string();
+            Ok(json!({"output": out, "base": base, "branch": branch, "sha": sha}))
         }
         "git.diff" => {
             let root = root(st, p)?;
@@ -540,6 +602,13 @@ fn root(st: &State, p: &Value) -> Result<PathBuf> {
         bail!("{} does not exist on this machine", path.display());
     }
     Ok(path)
+}
+
+fn same_dir(a: &Path, b: &Path) -> bool {
+    match (a.canonicalize(), b.canonicalize()) {
+        (Ok(x), Ok(y)) => x == y,
+        _ => a == b,
+    }
 }
 
 /// Joins a relative path to root, refusing anything that escapes it.
@@ -726,7 +795,7 @@ async fn git(dir: &Path, args: &[&str]) -> Result<String> {
         bail!("git {}: {}", args.first().unwrap_or(&""), msg.trim());
     }
     let mut s = String::from_utf8_lossy(&out.stdout).into_owned();
-    if !out.stderr.is_empty() && matches!(args.first(), Some(&"push") | Some(&"commit")) {
+    if !out.stderr.is_empty() && matches!(args.first(), Some(&"push") | Some(&"commit") | Some(&"pull") | Some(&"fetch") | Some(&"merge")) {
         s.push_str(&String::from_utf8_lossy(&out.stderr));
     }
     Ok(s)

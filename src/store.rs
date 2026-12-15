@@ -65,7 +65,11 @@ pub struct TaskPatch {
     pub remove_depends_on: Vec<i64>,
 }
 
+/// Lease (minutes) a task gets when the human answers the agent's question.
+const ANSWER_LEASE_MINUTES: i64 = 5 * 60;
+
 #[derive(Clone)]
+
 pub struct Store {
     pub pool: SqlitePool,
     pub cfg: Config,
@@ -544,7 +548,7 @@ impl Store {
         let n = sqlx::query(&format!(
             "UPDATE tasks SET status = 'in_progress', assignee = ?1, lease_until = ?2,
                started_at = COALESCE(started_at, ?3), updated_at = ?3
-             WHERE id = ?4 AND (status = 'todo' OR (status IN ('in_progress','blocked') AND assignee = ?1)) AND {DEPS_DONE}"
+             WHERE id = ?4 AND (status = 'todo' OR (status IN ('in_progress','blocked') AND (assignee = ?1 OR assignee IS NULL))) AND {DEPS_DONE}"
         ))
         .bind(agent)
         .bind(&lease)
@@ -732,7 +736,16 @@ impl Store {
             .await?;
         if pending == 0 && task.status == "blocked" {
             let to = if task.assignee.is_some() { "in_progress" } else { "todo" };
-            sqlx::query("UPDATE tasks SET status = ? WHERE id = ?").bind(to).bind(task.id).execute(&self.pool).await?;
+            // The agent may have stopped waiting long ago: give it hours to come back after the answer,
+            // instead of the normal lease, so the task does not fall back to To do meanwhile.
+            let lease = in_minutes(self.cfg.lease_minutes.max(ANSWER_LEASE_MINUTES));
+            sqlx::query("UPDATE tasks SET status = ?, lease_until = CASE WHEN ? = 'in_progress' THEN ? ELSE lease_until END WHERE id = ?")
+                .bind(to)
+                .bind(to)
+                .bind(lease)
+                .bind(task.id)
+                .execute(&self.pool)
+                .await?;
         }
         Ok(ev)
     }

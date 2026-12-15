@@ -106,7 +106,7 @@ pub async fn files_page(State(app): State<App>, Path(slug): Path<String>, Query(
 fn js_strings() -> Value {
     let keys = [
         "ws.send", "ws.cancel", "ws.stop", "ws.prompt_ph", "ws.files", "ws.changes", "ws.history", "ws.filter_ph", "ws.no_changes",
-        "ws.commit", "ws.commit_ph", "ws.push", "ws.refresh", "ws.attach", "ws.attached", "ws.binary", "ws.download", "ws.rendered",
+        "ws.commit", "ws.commit_ph", "ws.push", "ws.unmerged", "ws.merge", "ws.merge_push", "ws.merge_confirm", "ws.merged", "ws.in_sync", "ws.refresh", "ws.attach", "ws.attached", "ws.binary", "ws.download", "ws.rendered",
         "ws.source", "ws.thinking", "ws.plan", "ws.permission", "ws.status.starting", "ws.status.idle", "ws.status.running",
         "ws.status.ended", "ws.status.error", "ws.turn_end", "ws.offline", "ws.select_file", "ws.too_large", "ws.truncated",
         "ws.stop_confirm", "ws.whole_diff", "ws.copied", "ws.you", "ws.agent", "ws.copy_path",
@@ -208,7 +208,7 @@ pub async fn ws_git_get(State(app): State<App>, Path((worker, slug, op)): Path<(
 }
 
 pub async fn ws_git_post(State(app): State<App>, Path((worker, slug, op)): Path<(String, String, String)>, Json(mut body): Json<Value>) -> R {
-    if !matches!(op.as_str(), "commit" | "push") {
+    if !matches!(op.as_str(), "commit" | "push" | "pull" | "fetch" | "merge") {
         return Err(anyhow::anyhow!("unknown git operation").into());
     }
     body["project"] = json!(slug);

@@ -241,6 +241,7 @@
       const br = $("#ws-branch");
       if (br && s.branch) { br.hidden = false; br.textContent = "⎇ " + s.branch; }
       $("#git-branch").textContent = s.branch ? `⎇ ${s.branch}` + (s.ahead != null ? `  ↑${s.ahead} ↓${s.behind}` : "") : "";
+      renderMerge(s);
       changesEl.replaceChildren();
       if (!s.files.length) changesEl.append(h("p", { class: "muted small" }, T("ws.no_changes")));
       else {
@@ -282,6 +283,37 @@
     catch (err) { showOut(err.message, true); }
     e.target.disabled = false;
   });
+
+  const fill = (k, s) => T(k).replaceAll("{b}", s.branch).replaceAll("{base}", s.base).replaceAll("{n}", s.unmerged);
+  let MERGE = null;
+  function renderMerge(s) {
+    const box = $("#merge-box");
+    if (!box) return;
+    MERGE = s.base ? s : null;
+    box.hidden = !s.base;
+    if (!s.base) return;
+    $("#merge-info").textContent = s.unmerged ? fill("ws.unmerged", s) : fill("ws.in_sync", s);
+    $("#merge-btn").textContent = fill("ws.merge", s);
+    $("#merge-btn").disabled = !s.unmerged;
+    $("#merge-push-label").textContent = fill("ws.merge_push", s);
+  }
+  $("#merge-btn") && $("#merge-btn").addEventListener("click", async (e) => {
+    if (!MERGE || !confirm(fill("ws.merge_confirm", MERGE))) return;
+    e.target.disabled = true;
+    try {
+      const r = await postJSON(api("git/merge"), { root: ROOT, push: $("#merge-push").checked });
+      showOut(`${T("ws.merged")} ${r.branch} → ${r.base} (${r.sha})\n\n${r.output}`);
+      loadStatus(); loadHistory();
+    } catch (err) { showOut(err.message, true); e.target.disabled = false; }
+  });
+  for (const [id, op] of [["#pull-btn", "pull"], ["#fetch-btn", "fetch"]]) {
+    $(id) && $(id).addEventListener("click", async (e) => {
+      e.target.disabled = true;
+      try { const r = await postJSON(api("git/" + op), { root: ROOT }); showOut(r.output || "ok"); loadStatus(); loadHistory(); }
+      catch (err) { showOut(err.message, true); }
+      e.target.disabled = false;
+    });
+  }
 
   async function loadHistory() {
     const el = $("#history");
