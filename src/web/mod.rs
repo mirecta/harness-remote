@@ -69,6 +69,7 @@ pub async fn serve(store: Store) -> anyhow::Result<()> {
         .route("/t/{id}/review", post(task_review))
         .route("/t/{id}/answer", post(task_answer))
         .route("/t/{id}/edit", post(task_edit))
+        .route("/t/{id}/delete", post(task_delete))
         .route("/t/{id}/criteria", post(criterion_add))
         .route("/t/{id}/criteria/{cid}/toggle", post(criterion_toggle))
         .route("/t/{id}/criteria/{cid}/delete", post(criterion_delete))
@@ -586,6 +587,12 @@ async fn task_files(State(app): State<App>, Path(id): Path<i64>, up: Upload) -> 
     let ev = app.store.event(Some(task.project_id), Some(id), "comment", HUMAN, &t("task.files_added"), json!({})).await?;
     save_files(&app, id, Some(ev), &up.files, "").await?;
     back(format!("/t/{id}#images"))
+}
+
+async fn task_delete(State(app): State<App>, Path(id): Path<i64>) -> R {
+    let task = app.store.delete_task(id, HUMAN).await?;
+    let project = app.store.project_by_id(task.project_id).await?;
+    back(format!("/p/{}", project.slug))
 }
 
 async fn task_file_delete(State(app): State<App>, Path((id, aid)): Path<(i64, i64)>) -> R {

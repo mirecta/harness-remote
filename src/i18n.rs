@@ -216,6 +216,8 @@ const TABLE: &[(&str, &str, &str, &str)] = &[
     ("task.delete_file", "Delete this file from the task?", "Zmazať tento súbor z tasku?", "Smazat tento soubor z úkolu?"),
     ("task.uploading", "Uploading…", "Nahrávam…", "Nahrávám…"),
     ("task.attachments", "Attachments", "Prílohy", "Přílohy"),
+    ("task.delete", "🗑 Delete task", "🗑 Zmazať task", "🗑 Smazat úkol"),
+    ("task.delete_confirm", "Delete this task for good, including its comments, questions and images?", "Natrvalo zmazať tento task aj s komentármi, otázkami a obrázkami?", "Natrvalo smazat tento úkol včetně komentářů, otázek a obrázků?"),
     ("task.edit", "✎ Edit task", "✎ Upraviť task", "✎ Upravit úkol"),
     ("task.title", "Title", "Názov", "Název"),
     ("task.pr_url", "PR URL", "PR URL", "PR URL"),

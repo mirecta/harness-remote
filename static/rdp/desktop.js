@@ -39,11 +39,62 @@ if (root) {
   const applyScale = () => screen.classList.toggle("fit", fit);
 
   const ended = (text, isError) => {
-    session = null; size = null; releaseAll();
+    session = null; size = null; codec = null; releaseAll();
     view.hidden = true; form.hidden = false;
     msg.hidden = !text; msg.textContent = text || ""; msg.classList.toggle("error", !!isError);
     if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
   };
+
+  // H.264 from the server's EGFX channel, decoded by WebCodecs (hardware when
+  // the browser can) and drawn into the same canvas. Returning false makes the
+  // client stop acknowledging frames, and the server falls back to bitmaps.
+  const makeVideo = () => {
+    if (!("VideoDecoder" in window)) return null;
+    let dec = null, failed = false, shown = false, ts = 0, w = 0, h = 0, decoded = 0;
+    const ctx = canvas.getContext("2d");
+    const close = () => { if (dec && dec.state !== "closed") { try { dec.close(); } catch (_) {} } dec = null; };
+    // avc1.PPCCLL from the SPS (NAL type 7) of the first keyframe.
+    const codecOf = (b) => {
+      for (let i = 0; i + 7 < b.length; i++) {
+        if (b[i] === 0 && b[i + 1] === 0 && b[i + 2] === 1 && (b[i + 3] & 0x1f) === 7) {
+          return "avc1." + [b[i + 4], b[i + 5], b[i + 6]].map((x) => x.toString(16).padStart(2, "0")).join("");
+        }
+      }
+      return null;
+    };
+    return {
+      start(width, height) { close(); failed = false; w = width; h = height; ts = 0; return true; },
+      frame(data, key) {
+        if (failed) return false;
+        try {
+          if (!dec) {
+            const codec = key && codecOf(data);
+            if (!codec) return true; // wait for a keyframe with an SPS
+            dec = new VideoDecoder({
+              output: (f) => {
+                if (shown) ctx.drawImage(f, 0, 0, canvas.width, canvas.height);
+                f.close();
+                if (++decoded === 1) mode("H.264");
+              },
+              error: (e) => { console.warn("H.264 decoder:", e); failed = true; mode(null); },
+            });
+            // No `description`: the chunks are Annex B.
+            dec.configure({ codec, codedWidth: w, codedHeight: h, optimizeForLatency: true, hardwareAcceleration: "no-preference" });
+          }
+          dec.decode(new EncodedVideoChunk({ type: key ? "key" : "delta", timestamp: (ts += 16667), data }));
+          return true;
+        } catch (e) {
+          console.warn("H.264:", e); failed = true; close(); mode(null);
+          return false;
+        }
+      },
+      visible(v) { shown = v; if (!v) mode(null); },
+      stop() { close(); shown = false; decoded = 0; mode(null); },
+    };
+  };
+  let codec = null;
+  const mode = (m) => { codec = m; if (size) status.textContent = label(); };
+  const label = () => `${worker} · ${size.width}×${size.height}${codec ? " · " + codec : ""}`;
 
   let wasm = null;
   form.addEventListener("submit", async (e) => {
@@ -63,11 +114,11 @@ if (root) {
       const pw = form.password.value;
       form.password.value = "";
       session = wasm.Session.connect(url, form.username.value, pw, Math.min(w, 8192), Math.min(h, 8192), canvas, (kind, detail) => {
-        if (kind === "resize") { size = detail; status.textContent = `${worker} · ${detail.width}×${detail.height}`; canvas.focus(); }
+        if (kind === "resize") { size = detail; status.textContent = label(); canvas.focus(); }
         else if (kind === "clipboard") { navigator.clipboard?.writeText(detail).then(() => flash(root.dataset.clip), () => {}); }
         else if (kind === "closed") ended(`${root.dataset.closed} (${detail})`, false);
         else if (kind === "error") ended(detail, true);
-      });
+      }, makeVideo());
     } catch (err) {
       ended(String(err), true);
     } finally {

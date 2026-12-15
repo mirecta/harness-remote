@@ -25,7 +25,12 @@
       <label class="check"><input type="checkbox" name="needs_review" {% if task.needs_review %}checked{% endif %}> {{ t("task.needs_review") }}</label>
       <label class="check"><input type="checkbox" name="auto" {% if task.auto %}checked{% endif %}> {{ t("task.auto") }}</label>
       {{ m.filedrop() }}
-      <div class="row"><button class="primary">{{ t("common.save") }}</button><button type="button" onclick="this.closest('details').open=false">{{ t("common.cancel") }}</button></div>
+      <div class="row between">
+        <div class="row"><button class="primary">{{ t("common.save") }}</button><button type="button" onclick="this.closest('details').open=false">{{ t("common.cancel") }}</button></div>
+        <button class="danger" formaction="/t/{{ task.id }}/delete" formnovalidate data-confirm="{{ t("task.delete_confirm") }}
+
+#{{ task.id }} {{ task.title }}" onclick="return confirm(this.dataset.confirm)">{{ t("task.delete") }}</button>
+      </div>
     </form>
   </details>
 

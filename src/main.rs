@@ -231,7 +231,13 @@ async fn main() -> Result<()> {
             }
             return Ok(());
         }
-        Cmd::Worker(args) => return worker::run(args.clone()).await,
+        Cmd::Worker(args) => {
+            // `--config` is the server's config; silently ignoring it once made a test worker join production.
+            if std::env::args().any(|a| a == "--config" || a.starts_with("--config=")) {
+                anyhow::bail!("`harnessr worker` takes its config with --worker-config (--config is the server's config)");
+            }
+            return worker::run(args.clone()).await;
+        }
         Cmd::Rdp { worker, port } => return rdp_local(worker, *port).await,
         Cmd::Init { slug, name, remote, no_claude_md } => {
             return init_project(slug.clone(), name.clone(), remote.clone(), *no_claude_md);

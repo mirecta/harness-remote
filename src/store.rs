@@ -814,6 +814,20 @@ impl Store {
         Ok(())
     }
 
+    /// Deletes a task with its criteria, questions, events and attached files; logs it on the project.
+    pub async fn delete_task(&self, id: i64, author: &str) -> Result<Task> {
+        let task = self.task(id).await?;
+        let paths: Vec<String> =
+            sqlx::query_scalar("SELECT path FROM attachments WHERE task_id = ?").bind(id).fetch_all(&self.pool).await?;
+        sqlx::query("DELETE FROM tasks WHERE id = ?").bind(id).execute(&self.pool).await?;
+        for p in paths {
+            let _ = tokio::fs::remove_file(self.cfg.files_dir().join(&p)).await;
+        }
+        self.event(Some(task.project_id), None, "comment", author, &format!("🗑 #{} {}", task.id, task.title), json!({"deleted_task": id}))
+            .await?;
+        Ok(task)
+    }
+
     pub async fn read_attachment(&self, a: &Attachment) -> Result<Vec<u8>> {
         Ok(tokio::fs::read(self.cfg.files_dir().join(&a.path)).await?)
     }

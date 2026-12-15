@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Rebuilds the browser RDP client from rust-rdp/web-client and copies it into static/rdp/.
 set -euo pipefail
+export PATH="$HOME/.cargo/bin:$PATH"
 cd "$(dirname "$0")/.."
 RDP=${RUST_RDP:-$HOME/git/rust-rdp}
 "$RDP/web-client/build.sh"
