@@ -1,6 +1,7 @@
 //! Web UI (server-rendered) and a small upload API.
 
 mod agent;
+mod rdp;
 mod render;
 
 use std::collections::HashMap;
@@ -26,6 +27,10 @@ pub struct App {
     store: Store,
     hub: Arc<crate::hub::Hub>,
     tpl: Arc<minijinja::Environment<'static>>,
+    /// Recent wrong second-factor codes (brute-force brake).
+    mfa_failures: Arc<std::sync::Mutex<Vec<std::time::Instant>>>,
+    /// "Add project to machine" jobs, key "slug/worker" → {state, output}.
+    machine_jobs: Arc<std::sync::Mutex<HashMap<String, serde_json::Value>>>,
 }
 
 const COOKIE: &str = "harnessr_session";
@@ -33,7 +38,7 @@ const COOKIE: &str = "harnessr_session";
 pub async fn serve(store: Store) -> anyhow::Result<()> {
     let hub = crate::hub::Hub::new(store.clone());
     hub.start().await?;
-    let app = App { tpl: Arc::new(render::environment(&store.cfg)), store: store.clone(), hub };
+    let app = App { tpl: Arc::new(render::environment(&store.cfg)), store: store.clone(), hub, mfa_failures: Default::default(), machine_jobs: Default::default() };
 
     // Expire leases in the background even when nobody looks.
     let bg = store.clone();
@@ -80,6 +85,8 @@ pub async fn serve(store: Store) -> anyhow::Result<()> {
         .route("/t/{id}/sessions", post(agent::start_task_session))
         .route("/p/{slug}/sessions", post(agent::start_project_session))
         .route("/p/{slug}/files", get(agent::files_page))
+        .route("/p/{slug}/machines", post(machine_add))
+        .route("/p/{slug}/machines/{worker}", get(machine_job))
         .route("/s/{id}", get(agent::session_page))
         .route("/api/sessions/{id}/events", get(agent::session_events))
         .route("/api/sessions/{id}/{action}", post(agent::session_action))
@@ -88,6 +95,13 @@ pub async fn serve(store: Store) -> anyhow::Result<()> {
         .route("/api/ws/{worker}/{slug}/git/{op}", get(agent::ws_git_get).post(agent::ws_git_post))
         .route("/api/ws/{worker}/{slug}/attach", post(agent::ws_attach))
         .route("/api/workers", get(agent::workers_api))
+        .route("/api/rdp/{worker}", get(rdp::rdp_ws))
+        .route("/desktops", get(rdp::desktops_page))
+        .route("/desktops/{worker}", get(rdp::desktop_page))
+        .route("/mfa", get(rdp::mfa_page).post(rdp::mfa_submit))
+        .route("/settings/totp/start", post(rdp::totp_start))
+        .route("/settings/totp/confirm", post(rdp::totp_confirm))
+        .route("/settings/totp/disable", post(rdp::totp_disable))
         .route_layer(middleware::from_fn_with_state(app.clone(), require_auth));
 
     let router = Router::new()
@@ -118,6 +132,9 @@ pub fn asset_version() -> &'static str {
             include_bytes!("../../static/app.css").as_slice(),
             include_bytes!("../../static/app.js").as_slice(),
             include_bytes!("../../static/workspace.js").as_slice(),
+            include_bytes!("../../static/rdp/desktop.js").as_slice(),
+            include_bytes!("../../static/rdp/rdp_web.js").as_slice(),
+            include_bytes!("../../static/rdp/rdp_web_bg.wasm").as_slice(),
         ] {
             h.update(part);
         }
@@ -142,6 +159,10 @@ async fn static_file(Path(file): Path<String>) -> Response {
         "vendor/glsl.min.js" => "text/javascript",
         "vendor/marked.min.js" => "text/javascript",
         "vendor/purify.min.js" => "text/javascript",
+        // Browser RDP client, built from rust-rdp/web-client (see deploy/update-rdp-web.sh).
+        "rdp/desktop.js" => "text/javascript",
+        "rdp/rdp_web.js" => "text/javascript",
+        "rdp/rdp_web_bg.wasm" => "application/wasm",
     );
     match found {
         // URLs carry ?v=<content hash>, so the browser may keep them for long.
@@ -418,11 +439,74 @@ async fn board(State(app): State<App>, Path(slug): Path<String>, Query(q): Query
     let counted = tasks.len() - cancelled;
     let sessions = s.agent_sessions(Some(project.id), None, 8).await?;
     let start = agent::start_form_ctx(&app, &project.slug, None).await?;
+    let machines = machines_ctx(&app, &project).await?;
     app.page(
         "board.html",
         context! { project, columns, cancelled, handoff => handoffs.into_iter().next(), open_tasks => open, done, counted, all_done => q.all_done.is_some(),
-                   sessions, start },
+                   sessions, start, machines },
     )
+}
+
+/// Every known machine with this project's checkout path, or a suggested path to add it.
+async fn machines_ctx(app: &App, project: &Project) -> anyhow::Result<Vec<serde_json::Value>> {
+    let folder = {
+        let k = crate::repo_key(&project.repo_url);
+        let last = k.rsplit('/').next().unwrap_or("").to_string();
+        if last.is_empty() { project.slug.clone() } else { last }
+    };
+    let mut out = Vec::new();
+    for w in app.store.workers().await? {
+        let projects: Vec<serde_json::Value> = serde_json::from_str(&w.projects).unwrap_or_default();
+        let path = projects.iter().find(|p| p["slug"] == project.slug.as_str()).and_then(|p| p["path"].as_str()).map(String::from);
+        let online = app.hub.is_online(&w.name);
+        let (home, user) = app.hub.worker_account(&w.name).unwrap_or_default();
+        let suggest = if home.is_empty() { format!("~/git/{folder}") } else { format!("{}/git/{folder}", home.trim_end_matches('/')) };
+        let job = app.machine_jobs.lock().unwrap().get(&format!("{}/{}", project.slug, w.name)).cloned();
+        out.push(json!({"name": w.name, "hostname": w.hostname, "online": online, "path": path, "user": user, "suggest": suggest, "job": job}));
+    }
+    Ok(out)
+}
+
+#[derive(Deserialize)]
+struct MachineAdd {
+    worker: String,
+    path: String,
+}
+
+/// Starts joining / cloning the project on a machine; the browser polls `machine_job` (a clone can take minutes).
+async fn machine_add(State(app): State<App>, Path(slug): Path<String>, Json(b): Json<MachineAdd>) -> R {
+    let project = app.store.project(&slug).await?;
+    if !app.hub.is_online(&b.worker) {
+        return Err(anyhow::anyhow!("{}", t("mach.offline")).into());
+    }
+    let key = format!("{slug}/{}", b.worker);
+    {
+        let mut jobs = app.machine_jobs.lock().unwrap();
+        if jobs.get(&key).is_some_and(|j| j["state"] == "running") {
+            return Ok(Json(jobs[&key].clone()).into_response());
+        }
+        jobs.insert(key.clone(), json!({"state": "running", "path": b.path}));
+    }
+    let a = app.clone();
+    tokio::spawn(async move {
+        let params = json!({"slug": project.slug, "path": b.path, "repo_url": project.repo_url});
+        let res = a.hub.request(&b.worker, "project.add", params, std::time::Duration::from_secs(30 * 60)).await;
+        let job = match res {
+            Ok(v) => {
+                let _ = a.store.event(Some(project.id), None, "comment", crate::store::HUMAN,
+                    &format!("{} {}: {}", t("mach.added_event"), b.worker, v["root"].as_str().unwrap_or(&b.path)), json!({})).await;
+                json!({"state": "ok", "output": v["output"]})
+            }
+            Err(e) => json!({"state": "error", "output": format!("{e:#}")}),
+        };
+        a.machine_jobs.lock().unwrap().insert(key, job);
+    });
+    Ok(Json(json!({"state": "running"})).into_response())
+}
+
+async fn machine_job(State(app): State<App>, Path((slug, worker)): Path<(String, String)>) -> R {
+    let job = app.machine_jobs.lock().unwrap().get(&format!("{slug}/{worker}")).cloned().unwrap_or(json!({"state": "none"}));
+    Ok(Json(job).into_response())
 }
 
 async fn create_task(State(app): State<App>, Path(slug): Path<String>, up: Upload) -> R {
@@ -447,7 +531,7 @@ async fn create_task(State(app): State<App>, Path(slug): Path<String>, up: Uploa
         let ev = s.event(Some(project.id), Some(task.id), "comment", HUMAN, &t("task.files_for_task"), json!({})).await?;
         save_files(&app, task.id, Some(ev), &up.files, "").await?;
     }
-    back(format!("/t/{}", task.id))
+    back(format!("/p/{}", project.slug))
 }
 
 async fn task_page(State(app): State<App>, Path(id): Path<i64>) -> R {
@@ -722,12 +806,21 @@ async fn activity(State(app): State<App>, Query(q): Query<ActivityQuery>) -> R {
 }
 
 async fn settings(State(app): State<App>) -> R {
+    settings_render(&app, "", None).await
+}
+
+/// Settings page; `totp_error` is shown next to the second-factor form.
+pub(crate) async fn settings_render(app: &App, new_token: &str, totp_error: Option<String>) -> R {
     let tokens = app.store.api_tokens().await?;
     let cfg = &app.store.cfg;
+    let totp_on = app.store.totp_enabled().await?;
+    let pending = if totp_on { None } else { app.store.totp_pending().await? };
+    let (totp_secret, totp_qr) = pending.map(|(s, _, q)| (s, q)).unwrap_or_default();
     app.page(
         "settings.html",
-        context! { tokens, ssh => cfg.ssh_command, base_url => cfg.base_url, new_token => "",
-                   ntfy => cfg.notify.ntfy_url.is_some(), telegram => cfg.notify.telegram_bot_token.is_some() },
+        context! { tokens, ssh => cfg.ssh_command, base_url => cfg.base_url, new_token,
+                   ntfy => cfg.notify.ntfy_url.is_some(), telegram => cfg.notify.telegram_bot_token.is_some(),
+                   totp_on, totp_secret, totp_qr, totp_error },
     )
 }
 
@@ -752,13 +845,7 @@ struct TokenForm {
 
 async fn create_token(State(app): State<App>, Form(f): Form<TokenForm>) -> R {
     let token = app.store.create_api_token(f.name.trim()).await?;
-    let tokens = app.store.api_tokens().await?;
-    let cfg = &app.store.cfg;
-    app.page(
-        "settings.html",
-        context! { tokens, ssh => cfg.ssh_command, base_url => cfg.base_url, new_token => token,
-                   ntfy => cfg.notify.ntfy_url.is_some(), telegram => cfg.notify.telegram_bot_token.is_some() },
-    )
+    settings_render(&app, &token, None).await
 }
 
 async fn revoke_token(State(app): State<App>, Path(id): Path<i64>) -> R {

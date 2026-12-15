@@ -179,3 +179,43 @@ document.querySelectorAll("form").forEach((f) =>
   }));
   paint();
 })();
+
+// Board → Machines: add the project on a machine (join existing checkout or clone), polling the job.
+document.querySelectorAll("form.machine-add").forEach((form) => {
+  const box = form.closest(".machines");
+  const slug = box.dataset.slug, worker = form.dataset.worker;
+  const T = (k) => box.dataset[k] || "";
+  const status = form.querySelector(".status"), out = form.querySelector(".out"), btn = form.querySelector("button");
+  const url = `/p/${encodeURIComponent(slug)}/machines`;
+  const show = (job) => {
+    const running = job.state === "running";
+    btn.disabled = running;
+    status.textContent = running ? T("running") : job.state === "ok" ? "✓ " + T("done") : "";
+    if (job.output) { out.hidden = false; out.textContent = job.output; out.classList.toggle("err", job.state === "error"); }
+    if (job.state === "ok" && !form.querySelector(".reload")) {
+      const b = document.createElement("button"); b.type = "button"; b.className = "reload"; b.textContent = T("reload");
+      b.onclick = () => location.reload(); btn.replaceWith(b);
+    }
+  };
+  const poll = async () => {
+    try {
+      const r = await fetch(`${url}/${encodeURIComponent(worker)}`, { cache: "no-store" });
+      const job = await r.json(); show(job);
+      if (job.state === "running") setTimeout(poll, 2000);
+    } catch (_) { setTimeout(poll, 4000); }
+  };
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    out.hidden = true;
+    show({ state: "running" });
+    try {
+      const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ worker, path: form.path.value }) });
+      if (!r.ok) {
+        const t = await r.text(); const d = new DOMParser().parseFromString(t, "text/html");
+        show({ state: "error", output: d.querySelector(".error")?.textContent || t.slice(0, 400) }); return;
+      }
+      poll();
+    } catch (err) { show({ state: "error", output: String(err) }); }
+  });
+  if (form.dataset.running) { show({ state: "running" }); poll(); }
+});

@@ -40,6 +40,33 @@
   <form method="post" action="/settings/tokens" class="row"><input name="name" placeholder="{{ t("set.token_name_ph") }}" required><button>{{ t("set.create_token") }}</button></form>
 </section>
 
+<section id="totp">
+  <h2>{{ t("set.totp") }}</h2>
+  {% if totp_error %}<p class="error small">{{ totp_error }}</p>{% endif %}
+  {% if totp_on %}
+    <p>✓ {{ t("set.totp_on") }}</p>
+    <form method="post" action="/settings/totp/disable" class="row narrow-form">
+      <input name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]{6,7}" placeholder="{{ t("mfa.code_ph") }}" required>
+      <button class="danger">{{ t("set.totp_disable") }}</button>
+    </form>
+  {% elif totp_secret %}
+    <p>{{ t("set.totp_scan") }}</p>
+    <div class="totp-setup">
+      <img src="data:image/png;base64,{{ totp_qr }}" alt="QR" width="200" height="200">
+      <div class="stack">
+        <p class="small muted">{{ t("set.totp_manual") }}<br><code class="secret">{{ totp_secret }}</code></p>
+        <form method="post" action="/settings/totp/confirm" class="row">
+          <input name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]{6,7}" placeholder="{{ t("mfa.code_ph") }}" required autofocus>
+          <button class="primary">{{ t("set.totp_confirm") }}</button>
+        </form>
+      </div>
+    </div>
+  {% else %}
+    <p class="small muted">{{ t("set.totp_hint") }}</p>
+    <form method="post" action="/settings/totp/start"><button class="primary">{{ t("set.totp_enable") }}</button></form>
+  {% endif %}
+</section>
+
 <section>
   <h2>{{ t("set.password") }}</h2>
   <form method="post" action="/settings/password" class="stack narrow-form">

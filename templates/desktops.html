@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+{% block title %}{{ t("nav.desktops") }} · harnessr{% endblock %}
+{% block content %}
+<div class="page-head"><h1>{{ t("desk.title") }}</h1>
+  {% if totp_on %}<span class="chip {% if unlocked %}on{% else %}off{% endif %}"><span class="dot"></span>{% if unlocked %}{{ t("desk.unlocked") }}{% else %}{{ t("desk.locked") }}{% endif %}</span>{% endif %}
+</div>
+{% if not totp_on %}<p class="qbox">🔐 {{ t("desk.need_totp") }} <a href="/settings#totp">{{ t("nav.settings") }} →</a></p>{% endif %}
+<div class="desk-grid">
+{% for w in workers %}
+  <div class="desk-card {% if not w.online %}offline{% endif %}">
+    <div class="row"><span class="chip {% if w.online %}on{% else %}off{% endif %}"><span class="dot"></span>{% if w.online %}{{ t("w.online") }}{% else %}{{ t("w.offline") }}{% endif %}</span>
+      <strong class="grow">{{ w.name }}</strong></div>
+    <p class="small muted">{{ w.hostname }}{% if w.version %} · harnessr {{ w.version }}{% endif %}{% if not w.online and w.last_seen %} · {{ w.last_seen|ago }}{% endif %}</p>
+    {% if w.online and w.rdp %}
+      <p class="small">🖥 {{ t("desk.rdp_on") }} <code>{{ w.rdp }}</code></p>
+      {% if totp_on %}<a class="btn primary" href="/desktops/{{ w.name }}">{{ t("desk.open") }}</a>{% else %}<button class="primary" disabled>{{ t("desk.open") }}</button>{% endif %}
+    {% elif w.online %}
+      <p class="small muted">{{ t("desk.no_rdp") }}</p>
+    {% endif %}
+  </div>
+{% else %}
+  <p class="muted">{{ t("dash.no_workers") }}</p>
+{% endfor %}
+</div>
+<p class="small muted">{{ t("desk.native_hint") }} <code>harnessr rdp &lt;{{ t("desk.pc") }}&gt;</code></p>
+{% endblock %}

@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+{% block title %}{{ worker }} · {{ t("nav.desktops") }} · harnessr{% endblock %}
+{% block main_class %}wide{% endblock %}
+{% block content %}
+<div class="row between head">
+  <div><a href="/desktops">← {{ t("nav.desktops") }}</a> <h1 class="inline">🖥 {{ worker }}</h1></div>
+</div>
+{% if not rdp %}<p class="error">{{ t("desk.unavailable") }}</p>{% else %}
+<div id="rdp" data-worker="{{ worker }}" data-v="{{ asset_v }}"
+     data-connecting="{{ t("rdp.connecting") }}" data-closed="{{ t("rdp.closed") }}" data-clip="{{ t("rdp.clip_got") }}" data-paste-prompt="{{ t("rdp.paste_prompt") }}">
+  <form class="rdp-login card stack" autocomplete="on">
+    <p class="muted small">{{ t("rdp.login_hint") }}</p>
+    <label>{{ t("rdp.user") }} <input name="username" value="{{ user }}" autocomplete="username" required></label>
+    <label>{{ t("rdp.password") }} <input name="password" type="password" autocomplete="current-password" required autofocus></label>
+    <button class="primary">{{ t("rdp.connect") }}</button>
+    <p class="error rdp-msg" hidden></p>
+  </form>
+  <div class="rdp-view" hidden>
+    <div class="rdp-bar row">
+      <span class="rdp-status muted small"></span>
+      <span class="grow"></span>
+      <button type="button" data-act="cad">Ctrl+Alt+Del</button>
+      <button type="button" data-act="paste">📋 {{ t("rdp.paste") }}</button>
+      <button type="button" data-act="scale">{{ t("rdp.scale") }}</button>
+      <button type="button" data-act="full">⛶ {{ t("rdp.fullscreen") }}</button>
+      <button type="button" data-act="bye" class="danger">{{ t("rdp.disconnect") }}</button>
+    </div>
+    <div class="rdp-screen"><canvas tabindex="0"></canvas></div>
+  </div>
+</div>
+<script type="module" src="/static/rdp/desktop.js?v={{ asset_v }}"></script>
+{% endif %}
+{% endblock %}

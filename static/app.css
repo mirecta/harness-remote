@@ -356,6 +356,24 @@ main.ws-main { max-width: none; padding: 0; }
 .ws-meta { display: flex; gap: .5rem; align-items: center; flex-wrap: wrap; }
 .ws-meta select { padding: .3rem .5rem; font-size: .84rem; }
 .ws-meta button { padding: .3rem .7rem; font-size: .84rem; }
+#rdp .rdp-login { max-width: 26rem; margin: 2rem auto; }
+.rdp-view { display: grid; gap: .5rem; }
+.rdp-view:fullscreen { background: #000; padding: .4rem; grid-template-rows: auto 1fr; }
+.rdp-bar { gap: .4rem; flex-wrap: wrap; align-items: center; }
+.rdp-bar .grow { flex: 1; }
+.rdp-bar button { padding: .3rem .7rem; font-size: .84rem; }
+.rdp-screen { overflow: auto; background: #111; border-radius: 8px; max-height: calc(100vh - 11rem); }
+.rdp-view:fullscreen .rdp-screen { max-height: none; height: 100%; border-radius: 0; }
+.rdp-screen canvas { display: block; outline: none; cursor: default; }
+.rdp-screen.fit { display: flex; justify-content: center; align-items: flex-start; }
+.rdp-screen.fit canvas { max-width: 100%; max-height: calc(100vh - 11rem); object-fit: contain; }
+.rdp-view:fullscreen .rdp-screen.fit canvas { max-height: calc(100vh - 3.5rem); }
+.machines { width: min(32rem, 92vw); }
+.machine label > span.muted { font-weight: 400; }
+.machine { border-top: 1px solid var(--line); padding-top: .6rem; display: grid; gap: .35rem; }
+.machine input[name=path] { width: 100%; font-family: var(--mono, monospace); }
+.machine pre.out { white-space: pre-wrap; max-height: 16rem; overflow: auto; margin: 0; }
+.machine pre.out.err { color: var(--c-urgent, #c33); }
 .chip { display: inline-flex; align-items: center; gap: .35rem; font-size: .78rem; font-weight: 600; padding: .22rem .6rem; border-radius: 99px; background: var(--bg-sunken); border: 1px solid var(--line); color: var(--text-2); white-space: nowrap; }
 .chip .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--c-cancel); }
 .chip.on .dot { background: var(--c-done); box-shadow: 0 0 0 3px color-mix(in srgb, var(--c-done) 25%, transparent); }
@@ -530,3 +548,17 @@ label > input, label > textarea, label > select { font-weight: 400; }
 .merge-box .row { flex-wrap: wrap; align-items: center; }
 .merge-box label { flex-direction: row; white-space: nowrap; }
 .merge-box label > input[type=checkbox] { width: auto; margin: 0; }
+
+.desk-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 14px; margin: 16px 0; }
+.desk-card { border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; background: var(--bg-elev); display: flex; flex-direction: column; gap: 8px; }
+.desk-card.offline { opacity: .6; }
+.desk-card p { margin: 0; }
+.desk-card .btn, .desk-card button { align-self: flex-start; }
+.mfa-card { max-width: 380px; margin: 40px auto; border: 1px solid var(--border); border-radius: 14px; padding: 24px; background: var(--bg-elev); }
+.mfa-card h1 { font-size: 1.3rem; margin-top: 0; }
+input.otp { font-size: 1.6rem; letter-spacing: .3em; text-align: center; font-variant-numeric: tabular-nums; }
+.totp-setup { display: flex; gap: 18px; align-items: flex-start; flex-wrap: wrap; }
+.totp-setup img { border-radius: 8px; background: #fff; padding: 6px; image-rendering: pixelated; }
+code.secret { word-break: break-all; letter-spacing: .05em; }
+.page-head { display: flex; align-items: center; gap: 12px; justify-content: space-between; }
+.desk-pending { border: 1px dashed var(--border); border-radius: 12px; padding: 18px; }

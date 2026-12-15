@@ -19,6 +19,31 @@
   <div class="row">
     {{ m.start_form("/p/" ~ project.slug ~ "/sessions", start) }}
     <form method="post" action="/p/{{ project.slug }}/sort" class="inline" onsubmit="return confirm('{{ t("board.sort_confirm") }}')"><button>{{ t("board.sort_prio") }}</button></form>
+    <details class="pop right"><summary class="btn">{{ t("mach.title") }}</summary>
+      <div class="pop-body stack machines" data-slug="{{ project.slug }}" data-running="{{ t("mach.running") }}" data-done="{{ t("mach.done") }}" data-reload="{{ t("mach.reload") }}">
+        <p class="muted small">{{ t("mach.hint") }}</p>
+        {% for w in machines %}
+        <div class="machine">
+          <div class="row between"><strong>{{ w.name }}</strong>
+            <span class="chip {% if w.online %}on{% else %}off{% endif %}"><span class="dot"></span>{% if w.online %}{{ t("w.online") }}{% else %}{{ t("w.offline") }}{% endif %}</span></div>
+          {% if w.path %}
+            <div class="small">✓ <code>{{ w.path }}</code></div>
+          {% elif w.online %}
+            <form class="machine-add stack" data-worker="{{ w.name }}">
+              <label>{{ t("mach.path") }}{% if w.user %} <span class="muted">({{ t("mach.as_user") }} {{ w.user }})</span>{% endif %}
+                <input name="path" value="{{ w.job.path if w.job and w.job.path else w.suggest }}" required></label>
+              <div class="row"><button class="primary">{{ t("mach.add") }}</button><span class="muted small status"></span></div>
+              <pre class="out small" hidden></pre>
+            </form>
+            {% if w.job and w.job.state == "running" %}<script>document.currentScript.previousElementSibling.dataset.running = "1"</script>{% endif %}
+          {% else %}
+            <div class="muted small">{{ t("mach.offline") }}</div>
+          {% endif %}
+        </div>
+        {% endfor %}
+        {% if not machines %}<p class="muted small">{{ t("mach.none") }}</p>{% endif %}
+      </div>
+    </details>
     <details class="pop right"><summary class="btn">{{ t("board.project") }}</summary>
       <form method="post" action="/p/{{ project.slug }}/edit" class="stack">
         <input type="hidden" name="slug" value="{{ project.slug }}">

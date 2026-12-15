@@ -238,5 +238,12 @@ pub async fn ws_attach(State(app): State<App>, Path((worker, slug)): Path<(Strin
 }
 
 pub async fn workers_api(State(app): State<App>) -> R {
-    Ok(Json(json!(app.store.workers().await?)).into_response())
+    let mut v = json!(app.store.workers().await?);
+    if let Some(list) = v.as_array_mut() {
+        for w in list {
+            let name = w["name"].as_str().unwrap_or("").to_string();
+            w["rdp"] = json!(app.hub.worker_rdp(&name));
+        }
+    }
+    Ok(Json(v).into_response())
 }

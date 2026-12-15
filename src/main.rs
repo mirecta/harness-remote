@@ -111,6 +111,21 @@ enum Cmd {
     Worker(worker::WorkerArgs),
     /// (server side) Pipe stdin/stdout to the worker socket; workers run it over SSH.
     WorkerLink,
+    /// (server side) Raw byte tunnel for a stream the server asked a worker to open (e.g. remote desktop).
+    #[command(hide = true)]
+    Stream { id: String },
+    /// Turn off two-factor authentication (e.g. lost phone); set it up again in the web settings.
+    TotpReset,
+    /// (server side) Connect stdin/stdout to a worker's remote desktop (used by `harnessr rdp`).
+    #[command(hide = true)]
+    RdpConnect { worker: String },
+    /// Remote desktop of another PC for a local RDP client: listens on 127.0.0.1:<port> and tunnels through the server.
+    Rdp {
+        /// Worker name (see the web overview), e.g. "mirocube"
+        worker: String,
+        #[arg(long, default_value_t = 13390)]
+        port: u16,
+    },
 }
 
 #[derive(Subcommand)]
@@ -217,6 +232,7 @@ async fn main() -> Result<()> {
             return Ok(());
         }
         Cmd::Worker(args) => return worker::run(args.clone()).await,
+        Cmd::Rdp { worker, port } => return rdp_local(worker, *port).await,
         Cmd::Init { slug, name, remote, no_claude_md } => {
             return init_project(slug.clone(), name.clone(), remote.clone(), *no_claude_md);
         }
@@ -238,6 +254,24 @@ async fn main() -> Result<()> {
         Cmd::WorkerLink => {
             // Exit right away: a blocking stdin read would keep the runtime alive after the server hung up.
             let r = hub::link(&hub::Hub::socket_path(&store)).await;
+            if let Err(e) = &r {
+                eprintln!("{e:#}");
+            }
+            std::process::exit(if r.is_ok() { 0 } else { 1 });
+        }
+        Cmd::TotpReset => {
+            store.totp_disable().await?;
+            println!("Two-factor authentication is off. Remote desktops stay locked until it is set up again in Settings.");
+        }
+        Cmd::RdpConnect { worker } => {
+            let r = hub::rdp_connect(&hub::Hub::socket_path(&store), &worker).await;
+            if let Err(e) = &r {
+                eprintln!("{e:#}");
+            }
+            std::process::exit(if r.is_ok() { 0 } else { 1 });
+        }
+        Cmd::Stream { id } => {
+            let r = hub::stream_link(&hub::Hub::socket_path(&store), &id).await;
             if let Err(e) = &r {
                 eprintln!("{e:#}");
             }
@@ -341,13 +375,13 @@ async fn main() -> Result<()> {
             }
             TaskCmd::Usage { id, agent, input, output, cost } => store.add_usage(id, &agent, input, output, cost).await?,
         },
-        Cmd::Link { .. } | Cmd::Worker(_) | Cmd::Commands { .. } | Cmd::Init { .. } => unreachable!(),
+        Cmd::Link { .. } | Cmd::Worker(_) | Cmd::Commands { .. } | Cmd::Init { .. } | Cmd::Rdp { .. } => unreachable!(),
     }
     Ok(())
 }
 
 /// "git@github.com:a/b.git", "https://github.com/a/b" → "github.com/a/b"
-fn repo_key(url: &str) -> String {
+pub(crate) fn repo_key(url: &str) -> String {
     let mut u = url.trim().trim_end_matches('/').trim_end_matches(".git").to_lowercase();
     for p in ["https://", "http://", "ssh://", "git://"] {
         if let Some(r) = u.strip_prefix(p) {
@@ -686,5 +720,45 @@ mod tests {
         let s = std::fs::read_to_string(&f).unwrap();
         assert!(s.starts_with("# Mine\n\nkeep me\n") && s.matches(CLAUDE_MD_START).count() == 1 && s.contains("project `b`"));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+/// `harnessr rdp <worker>`: local TCP port → `ssh server harnessr rdp-connect <worker>` per connection.
+async fn rdp_local(worker: &str, port: u16) -> Result<()> {
+    let remote = worker::remote_from_config();
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await.with_context(|| format!("cannot listen on 127.0.0.1:{port}"))?;
+    println!("Remote desktop of '{worker}' on 127.0.0.1:{port} (through `{remote}`). Connect your RDP client there; Ctrl+C to stop.");
+    loop {
+        let (tcp, peer) = listener.accept().await?;
+        let _ = tcp.set_nodelay(true);
+        let parts: Vec<String> = remote.split_whitespace().map(String::from).collect();
+        let worker = worker.to_string();
+        tokio::spawn(async move {
+            let Some((prog, args)) = parts.split_first() else { return };
+            let mut cmd = tokio::process::Command::new(prog);
+            if std::path::Path::new(prog).file_name().is_some_and(|n| n == "ssh") {
+                cmd.args(["-o", "BatchMode=yes", "-o", "ServerAliveInterval=30"]);
+            }
+            let child = cmd
+                .args(args)
+                .args(["rdp-connect", &worker])
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .kill_on_drop(true)
+                .spawn();
+            let mut child = match child {
+                Ok(c) => c,
+                Err(e) => return eprintln!("{peer}: cannot start {prog}: {e}"),
+            };
+            eprintln!("{peer}: connected");
+            let (mut to, mut from) = (child.stdin.take().unwrap(), child.stdout.take().unwrap());
+            let (mut tr, mut tw) = tcp.into_split();
+            tokio::select! {
+                _ = tokio::io::copy(&mut tr, &mut to) => {}
+                _ = tokio::io::copy(&mut from, &mut tw) => {}
+            }
+            let _ = child.kill().await;
+            eprintln!("{peer}: closed");
+        });
     }
 }

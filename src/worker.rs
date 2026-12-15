@@ -38,6 +38,7 @@ struct FileConfig {
     acp: Option<Vec<String>>,
     worktrees: Option<String>,
     model: Option<String>,
+    rdp_port: Option<u16>,
     #[serde(default)]
     projects: HashMap<String, ProjectEntry>,
 }
@@ -66,6 +67,8 @@ struct Config {
     acp: Vec<String>,
     worktrees: PathBuf,
     model: String,
+    /// Local RDP port for remote desktop in the web UI: None = detect (3390, 3389), Some(0) = off.
+    rdp_port: Option<u16>,
     projects: HashMap<String, Project>,
 }
 
@@ -75,6 +78,7 @@ const EXAMPLE: &str = r#"# ~/.config/harnessr/worker.toml
 # acp = ["npx", "-y", "@zed-industries/claude-agent-acp"]   # default: Zed's installed adapter if present
 # worktrees = "~/harnessr-worktrees"  # git worktrees for task branches
 # model = "default"                  # default model for new sessions (default, opus, sonnet, haiku, fable, …)
+# rdp_port = 3390                    # remote desktop in the web UI (default: detect 3390, then 3389; 0 = off)
 
 [projects]
 # slug = path of the checkout on this machine (cloned from the project's repo URL if missing)
@@ -214,6 +218,7 @@ fn load_config(path: &Path) -> Result<Config> {
         acp: f.acp.filter(|a| !a.is_empty()).unwrap_or_else(default_acp),
         worktrees: expand(&f.worktrees.unwrap_or_else(|| "~/harnessr-worktrees".into())),
         model: f.model.filter(|m| !m.is_empty()).unwrap_or_else(|| "default".into()),
+        rdp_port: f.rdp_port,
         projects: load_projects(path)?,
     })
 }
@@ -290,7 +295,8 @@ async fn connect(state: &Arc<State>, out_rx: &Arc<tokio::sync::Mutex<mpsc::Unbou
 
     let sessions: Vec<String> = state.sessions.lock().unwrap().keys().cloned().collect();
     let projects = projects_json(state);
-    let hello = json!({"type": "hello", "name": state.cfg.name, "hostname": hostname(), "version": env!("CARGO_PKG_VERSION"), "projects": projects, "sessions": sessions});
+    let rdp = rdp_port(&state.cfg).await;
+    let hello = json!({"type": "hello", "name": state.cfg.name, "hostname": hostname(), "version": env!("CARGO_PKG_VERSION"), "projects": projects, "sessions": sessions, "rdp": rdp, "home": home(), "user": username()});
     stdin.write_all(format!("{hello}\n").as_bytes()).await?;
     stdin.flush().await?;
 
@@ -390,6 +396,61 @@ async fn watch_projects(state: Arc<State>, cfg_path: PathBuf) {
             Err(e) => eprintln!("projects not reloaded: {e:#}"),
         }
     }
+}
+
+fn username() -> String {
+    std::env::var("USER").or_else(|_| std::env::var("LOGNAME")).unwrap_or_default()
+}
+
+/// Web "add this machine": join an existing checkout at `path`, or clone the project's repo there, then
+/// run `harnessr init <slug>` in it (registers it with this worker, writes .harnessr / CLAUDE.md if missing).
+async fn project_add(p: &Value) -> Result<Value> {
+    let slug = p["slug"].as_str().filter(|s| !s.is_empty()).ok_or_else(|| anyhow!("missing slug"))?;
+    let raw = p["path"].as_str().map(str::trim).filter(|s| !s.is_empty()).ok_or_else(|| anyhow!("missing path"))?;
+    let path = expand(raw);
+    if !path.is_absolute() || path.components().any(|c| matches!(c, Component::ParentDir)) {
+        bail!("path must be absolute (/home/… or ~/…) without ..");
+    }
+    let repo_url = p["repo_url"].as_str().unwrap_or("").trim();
+    let mut log = String::new();
+    let empty_dir = path.is_dir() && std::fs::read_dir(&path).map(|mut d| d.next().is_none()).unwrap_or(false);
+    let root = if path.exists() && !empty_dir {
+        if !path.is_dir() {
+            bail!("{} is a file, not a folder", path.display());
+        }
+        let top = git(&path, &["rev-parse", "--show-toplevel"]).await.map_err(|_| anyhow!("{} exists but is not a git repository", path.display()))?;
+        let root = PathBuf::from(top.trim());
+        if let Some(other) = std::fs::read_to_string(root.join(".harnessr")).ok().and_then(|s| s.lines().next().map(|l| l.trim().to_string())).filter(|s| !s.is_empty() && s != slug) {
+            bail!("{} belongs to harnessr project '{other}', not '{slug}'", root.display());
+        }
+        if !repo_url.is_empty() {
+            let origin = git(&root, &["remote", "get-url", "origin"]).await.unwrap_or_default();
+            if !origin.trim().is_empty() && crate::repo_key(origin.trim()) != crate::repo_key(repo_url) {
+                bail!("{} is a checkout of {}, but the project's repo is {repo_url}", root.display(), origin.trim());
+            }
+        }
+        log.push_str(&format!("✓ existing checkout {}\n", root.display()));
+        root
+    } else {
+        if repo_url.is_empty() {
+            bail!("{} does not exist and the project has no repo URL to clone (set it in Project settings)", path.display());
+        }
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).with_context(|| format!("cannot create {}", parent.display()))?;
+        }
+        git(Path::new("/"), &["clone", "--quiet", repo_url, &path.to_string_lossy()]).await?;
+        log.push_str(&format!("✓ cloned {repo_url} → {}\n", path.display()));
+        path
+    };
+    let exe = std::env::current_exe()?;
+    let exe = PathBuf::from(exe.to_string_lossy().trim_end_matches(" (deleted)"));
+    let out = Command::new(&exe).arg("init").arg(slug).current_dir(&root).env_remove("HARNESSR_CONFIG").output().await.context("running harnessr init")?;
+    log.push_str(&String::from_utf8_lossy(&out.stdout));
+    log.push_str(&String::from_utf8_lossy(&out.stderr));
+    if !out.status.success() {
+        bail!("{}", log.trim());
+    }
+    Ok(json!({"root": root, "output": log}))
 }
 
 async fn clone_missing(state: &State, repos: &Value) {
@@ -569,8 +630,187 @@ async fn handle(st: &Arc<State>, method: &str, p: &Value) -> Result<Value> {
             let out = git(&root, &["push", "-u", "origin", "HEAD"]).await?;
             Ok(json!({"output": out}))
         }
+        "project.add" => project_add(p).await,
+        "tunnel.open" => {
+            let id = p["id"].as_str().filter(|s| s.len() >= 16 && s.chars().all(|c| c.is_ascii_alphanumeric())).ok_or_else(|| anyhow!("bad tunnel id"))?;
+            // "rdp": raw bytes (native clients). "rdp-relay": the browser client, which cannot do the TLS
+            // upgrade itself — this worker does it (see `rdp_relay`).
+            let relay = match p["target"].as_str() {
+                Some("rdp") => false,
+                Some("rdp-relay") => true,
+                _ => bail!("unknown tunnel target"),
+            };
+            let port = rdp_port(&st.cfg).await.ok_or_else(|| anyhow!("no RDP server is listening on this machine"))?;
+            let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.with_context(|| format!("connecting to 127.0.0.1:{port}"))?;
+            let _ = tcp.set_nodelay(true);
+            let parts: Vec<&str> = st.cfg.remote.split_whitespace().collect();
+            let (prog, args) = parts.split_first().ok_or_else(|| anyhow!("empty remote"))?;
+            let mut cmd = Command::new(prog);
+            if Path::new(prog).file_name().is_some_and(|n| n == "ssh") {
+                cmd.args(["-o", "BatchMode=yes", "-o", "ServerAliveInterval=30", "-o", "ServerAliveCountMax=3"]);
+            }
+            let mut child = cmd
+                .args(args)
+                .args(["stream", id])
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .kill_on_drop(true)
+                .spawn()
+                .context("starting the tunnel")?;
+            let mut to_server = child.stdin.take().unwrap();
+            let mut from_server = child.stdout.take().unwrap();
+            tokio::spawn(async move {
+                if relay {
+                    tokio::select! {
+                        r = rdp_relay(tcp, &mut from_server, &mut to_server) => if let Err(e) = r { eprintln!("rdp relay: {e:#}") },
+                        _ = child.wait() => {}
+                    }
+                } else {
+                    let (mut tr, mut tw) = tcp.into_split();
+                    tokio::select! {
+                        _ = tokio::io::copy(&mut tr, &mut to_server) => {}
+                        _ = tokio::io::copy(&mut from_server, &mut tw) => {}
+                        _ = child.wait() => {}
+                    }
+                }
+                let _ = child.kill().await;
+            });
+            Ok(json!({"port": port}))
+        }
         _ => bail!("unknown method {method}"),
     }
+}
+
+/// Relay for the browser RDP client (protocol: rust-rdp `rdpclient::session::run_relayed`): pass the X.224
+/// request and confirm through, do the TLS handshake with the local RDP server here, send the client
+/// `u32 BE length + DER certificate`, then carry the TLS plaintext both ways.
+#[allow(deprecated)] // ring provider: no post-quantum key exchange, fine for a loopback connection
+async fn rdp_relay<R, W>(tcp: tokio::net::TcpStream, client_rd: &mut R, client_wr: &mut W) -> Result<()>
+where
+    R: tokio::io::AsyncRead + Unpin,
+    W: tokio::io::AsyncWrite + Unpin,
+{
+    use tokio::io::AsyncReadExt;
+    let mut tcp = tcp;
+    let request = read_tpkt(client_rd).await.context("X.224 request from the browser")?;
+    tcp.write_all(&request).await?;
+    let confirm = read_tpkt(&mut tcp).await.context("X.224 confirm from the RDP server")?;
+    client_wr.write_all(&confirm).await?;
+    client_wr.flush().await?;
+
+    let tls = tokio_rustls::TlsConnector::from(Arc::new(
+        tokio_rustls::rustls::ClientConfig::builder_with_provider(Arc::new(tokio_rustls::rustls::crypto::ring::default_provider()))
+            .with_safe_default_protocol_versions()?
+            .dangerous()
+            // The server is on this machine (127.0.0.1) and its certificate is usually self-signed; CredSSP
+            // binds the session to the key we hand the client.
+            .with_custom_certificate_verifier(Arc::new(AnyCert))
+            .with_no_client_auth(),
+    ));
+    let name = tokio_rustls::rustls::pki_types::ServerName::IpAddress(std::net::Ipv4Addr::LOCALHOST.into());
+    let stream = tls.connect(name, tcp).await.context("TLS handshake with the RDP server")?;
+    let cert = stream.get_ref().1.peer_certificates().and_then(|c| c.first()).map(|c| c.to_vec()).ok_or_else(|| anyhow!("RDP server sent no certificate"))?;
+    client_wr.write_all(&(cert.len() as u32).to_be_bytes()).await?;
+    client_wr.write_all(&cert).await?;
+    client_wr.flush().await?;
+
+    let (mut sr, mut sw) = tokio::io::split(stream);
+    let up = async {
+        let mut buf = vec![0u8; 64 * 1024];
+        loop {
+            let n = client_rd.read(&mut buf).await?;
+            if n == 0 {
+                break;
+            }
+            sw.write_all(&buf[..n]).await?;
+            sw.flush().await?;
+        }
+        anyhow::Ok(())
+    };
+    let down = async {
+        let mut buf = vec![0u8; 64 * 1024];
+        loop {
+            let n = sr.read(&mut buf).await?;
+            if n == 0 {
+                break;
+            }
+            client_wr.write_all(&buf[..n]).await?;
+            client_wr.flush().await?;
+        }
+        anyhow::Ok(())
+    };
+    tokio::select! { r = up => r?, r = down => r? }
+    Ok(())
+}
+
+/// One TPKT packet (RFC 1006: 0x03 0x00, big-endian total length).
+async fn read_tpkt<R: tokio::io::AsyncRead + Unpin>(r: &mut R) -> Result<Vec<u8>> {
+    use tokio::io::AsyncReadExt;
+    let mut head = [0u8; 4];
+    r.read_exact(&mut head).await?;
+    if head[0] != 3 {
+        bail!("not a TPKT packet");
+    }
+    let len = usize::from(u16::from_be_bytes([head[2], head[3]]));
+    if !(4..=4096).contains(&len) {
+        bail!("bad TPKT length {len}");
+    }
+    let mut pkt = head.to_vec();
+    pkt.resize(len, 0);
+    r.read_exact(&mut pkt[4..]).await?;
+    Ok(pkt)
+}
+
+#[derive(Debug)]
+struct AnyCert;
+
+#[allow(deprecated)]
+impl tokio_rustls::rustls::client::danger::ServerCertVerifier for AnyCert {
+    fn verify_server_cert(
+        &self,
+        _: &tokio_rustls::rustls::pki_types::CertificateDer<'_>,
+        _: &[tokio_rustls::rustls::pki_types::CertificateDer<'_>],
+        _: &tokio_rustls::rustls::pki_types::ServerName<'_>,
+        _: &[u8],
+        _: tokio_rustls::rustls::pki_types::UnixTime,
+    ) -> std::result::Result<tokio_rustls::rustls::client::danger::ServerCertVerified, tokio_rustls::rustls::Error> {
+        Ok(tokio_rustls::rustls::client::danger::ServerCertVerified::assertion())
+    }
+    fn verify_tls12_signature(
+        &self,
+        m: &[u8],
+        c: &tokio_rustls::rustls::pki_types::CertificateDer<'_>,
+        d: &tokio_rustls::rustls::DigitallySignedStruct,
+    ) -> std::result::Result<tokio_rustls::rustls::client::danger::HandshakeSignatureValid, tokio_rustls::rustls::Error> {
+        tokio_rustls::rustls::crypto::verify_tls12_signature(m, c, d, &tokio_rustls::rustls::crypto::ring::default_provider().signature_verification_algorithms)
+    }
+    fn verify_tls13_signature(
+        &self,
+        m: &[u8],
+        c: &tokio_rustls::rustls::pki_types::CertificateDer<'_>,
+        d: &tokio_rustls::rustls::DigitallySignedStruct,
+    ) -> std::result::Result<tokio_rustls::rustls::client::danger::HandshakeSignatureValid, tokio_rustls::rustls::Error> {
+        tokio_rustls::rustls::crypto::verify_tls13_signature(m, c, d, &tokio_rustls::rustls::crypto::ring::default_provider().signature_verification_algorithms)
+    }
+    fn supported_verify_schemes(&self) -> Vec<tokio_rustls::rustls::SignatureScheme> {
+        tokio_rustls::rustls::crypto::ring::default_provider().signature_verification_algorithms.supported_schemes()
+    }
+}
+
+/// The local RDP port to offer: the configured one, or the first of 3390 (rust-rdp) / 3389 that accepts connections.
+async fn rdp_port(cfg: &Config) -> Option<u16> {
+    let candidates: Vec<u16> = match cfg.rdp_port {
+        Some(0) => return None,
+        Some(p) => vec![p],
+        None => vec![3390, 3389],
+    };
+    for port in candidates {
+        let ok = tokio::time::timeout(Duration::from_millis(500), tokio::net::TcpStream::connect(("127.0.0.1", port))).await;
+        if matches!(ok, Ok(Ok(_))) {
+            return Some(port);
+        }
+    }
+    None
 }
 
 fn session(st: &State, p: &Value) -> Result<Arc<Session>> {

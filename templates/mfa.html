@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% block title %}{{ t("mfa.title") }} · harnessr{% endblock %}
+{% block content %}
+<div class="mfa-card">
+  <h1>🔐 {{ t("mfa.title") }}</h1>
+  <p class="muted">{{ t("mfa.hint") }}</p>
+  {% if error %}<p class="error small">{{ error }}</p>{% endif %}
+  <form method="post" action="/mfa" class="stack">
+    <input type="hidden" name="next" value="{{ next }}">
+    <input name="code" class="otp" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]{6,7}" maxlength="7" placeholder="123 456" required autofocus>
+    <button class="primary">{{ t("mfa.verify") }}</button>
+  </form>
+</div>
+{% endblock %}

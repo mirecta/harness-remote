@@ -21,6 +21,9 @@ pub fn environment(cfg: &Config) -> Environment<'static> {
         "memory_edit.html",
         "activity.html",
         "settings.html",
+        "desktops.html",
+        "desktop.html",
+        "mfa.html",
         "feed.html",
         "workspace.html"
     );

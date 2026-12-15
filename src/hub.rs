@@ -24,6 +24,18 @@ struct Conn {
     id: u64,
     tx: mpsc::UnboundedSender<String>,
     projects: Vec<Value>,
+    /// Local RDP port the worker can tunnel to (remote desktop), if it has one.
+    rdp: Option<u16>,
+    /// Home directory and user the worker runs as (for paths suggested on the web).
+    home: String,
+    user: String,
+}
+
+/// A raw byte stream from a worker (see `Hub::open_tunnel`): read half (with bytes already buffered) and write half.
+pub struct Tunnel {
+    pub rd: tokio::net::unix::OwnedReadHalf,
+    pub wr: tokio::net::unix::OwnedWriteHalf,
+    pub leftover: Vec<u8>,
 }
 
 #[derive(Default)]
@@ -32,6 +44,7 @@ struct Inner {
     pending: HashMap<u64, (String, oneshot::Sender<Result<Value, String>>)>,
     next_id: u64,
     sessions: HashMap<String, broadcast::Sender<(i64, String)>>,
+    tunnels: HashMap<String, oneshot::Sender<Tunnel>>,
 }
 
 pub struct Hub {
@@ -91,9 +104,50 @@ impl Hub {
 
     async fn serve_conn(self: &Arc<Self>, stream: UnixStream) -> Result<()> {
         let (rd, mut wr) = stream.into_split();
-        let mut lines = BufReader::new(rd).lines();
-        let first = tokio::time::timeout(Duration::from_secs(30), lines.next_line()).await??.ok_or_else(|| anyhow!("closed before hello"))?;
-        let hello: Value = serde_json::from_str(&first)?;
+        let mut br = BufReader::new(rd);
+        let mut first = String::new();
+        tokio::time::timeout(Duration::from_secs(30), br.read_line(&mut first)).await??;
+        if first.is_empty() {
+            bail!("closed before hello");
+        }
+        let hello: Value = serde_json::from_str(first.trim_end())?;
+        if hello["type"] == "rdp-connect" {
+            // `harnessr rdp-connect <worker>` (run over SSH by `harnessr rdp`): splice it with a new desktop tunnel.
+            let worker = hello["worker"].as_str().unwrap_or("").to_string();
+            let t = match self.open_tunnel(&worker, "rdp").await {
+                Ok(t) => t,
+                Err(e) => {
+                    let _ = wr.write_all(format!("ERR {e:#}\n").as_bytes()).await;
+                    return Ok(());
+                }
+            };
+            wr.write_all(b"OK\n").await?;
+            tracing::info!("remote desktop to {worker} opened (rdp-connect)");
+            let leftover = br.buffer().to_vec();
+            let mut rd = br.into_inner();
+            let Tunnel { rd: mut trd, wr: mut twr, leftover: tl } = t;
+            if !leftover.is_empty() {
+                twr.write_all(&leftover).await?;
+            }
+            if !tl.is_empty() {
+                wr.write_all(&tl).await?;
+            }
+            tokio::select! {
+                _ = tokio::io::copy(&mut rd, &mut twr) => {}
+                _ = tokio::io::copy(&mut trd, &mut wr) => {}
+            }
+            return Ok(());
+        }
+        if hello["type"] == "stream" {
+            // `harnessr stream <id>`: the worker's end of a tunnel the server asked for.
+            let id = hello["id"].as_str().unwrap_or("").to_string();
+            let waiter = self.inner.lock().unwrap().tunnels.remove(&id);
+            let Some(waiter) = waiter else { bail!("unknown or expired stream {id}") };
+            let leftover = br.buffer().to_vec();
+            let _ = waiter.send(Tunnel { rd: br.into_inner(), wr, leftover });
+            return Ok(());
+        }
+        let mut lines = br.lines();
         if hello["type"] != "hello" {
             bail!("expected hello, got {first}");
         }
@@ -106,7 +160,15 @@ impl Hub {
             let mut g = self.inner.lock().unwrap();
             g.next_id += 1;
             let id = g.next_id;
-            g.workers.insert(name.clone(), Conn { id, tx: tx.clone(), projects: projects.clone() });
+            let rdp = hello["rdp"].as_u64().and_then(|p| u16::try_from(p).ok());
+            g.workers.insert(name.clone(), Conn {
+                id,
+                tx: tx.clone(),
+                projects: projects.clone(),
+                rdp,
+                home: hello["home"].as_str().unwrap_or("").to_string(),
+                user: hello["user"].as_str().unwrap_or("").to_string(),
+            });
             id
         };
         self.store
@@ -213,6 +275,33 @@ impl Hub {
 
     pub fn is_online(&self, worker: &str) -> bool {
         self.inner.lock().unwrap().workers.contains_key(worker)
+    }
+
+    /// RDP port of an online worker that offers remote desktop.
+    pub fn worker_rdp(&self, worker: &str) -> Option<u16> {
+        self.inner.lock().unwrap().workers.get(worker).and_then(|c| c.rdp)
+    }
+
+    /// Asks a worker to open a raw byte tunnel to a local service ("rdp") and waits until it is connected.
+    pub async fn open_tunnel(&self, worker: &str, target: &str) -> Result<Tunnel> {
+        let id = uuid::Uuid::new_v4().simple().to_string();
+        let (tx, rx) = oneshot::channel();
+        self.inner.lock().unwrap().tunnels.insert(id.clone(), tx);
+        let r = async {
+            self.request(worker, "tunnel.open", json!({"id": id, "target": target}), Duration::from_secs(20)).await?;
+            tokio::time::timeout(Duration::from_secs(20), rx)
+                .await
+                .map_err(|_| anyhow!("worker '{worker}' did not connect the tunnel in time"))?
+                .map_err(|_| anyhow!("tunnel cancelled"))
+        }
+        .await;
+        self.inner.lock().unwrap().tunnels.remove(&id);
+        r
+    }
+
+    /// (home, user) of an online worker; empty strings for workers older than this feature.
+    pub fn worker_account(&self, worker: &str) -> Option<(String, String)> {
+        self.inner.lock().unwrap().workers.get(worker).map(|c| (c.home.clone(), c.user.clone()))
     }
 
     pub fn worker_has_project(&self, worker: &str, slug: &str) -> bool {
@@ -428,6 +517,46 @@ fn auto_prompt(task: &Task, slug: &str) -> String {
         "{}\n\nYou are running autonomously: nobody is watching live. Do not wait for answers — if blocked, ask_question, write_handoff and end your turn.",
         default_prompt(Some(task), slug)
     )
+}
+
+/// `harnessr rdp-connect <worker>`: asks the server for a desktop tunnel, then pipes raw bytes over stdin/stdout.
+pub async fn rdp_connect(socket: &Path, worker: &str) -> Result<()> {
+    let stream = UnixStream::connect(socket).await.map_err(|e| anyhow!("cannot reach harnessr server at {}: {e}", socket.display()))?;
+    let (rd, mut wr) = stream.into_split();
+    wr.write_all(format!("{}\n", json!({"type": "rdp-connect", "worker": worker})).as_bytes()).await?;
+    let mut br = BufReader::new(rd);
+    let mut status = String::new();
+    br.read_line(&mut status).await?;
+    if !status.starts_with("OK") {
+        bail!("{}", status.trim_start_matches("ERR ").trim());
+    }
+    let mut stdout = tokio::io::stdout();
+    let leftover = br.buffer().to_vec();
+    if !leftover.is_empty() {
+        stdout.write_all(&leftover).await?;
+        stdout.flush().await?;
+    }
+    let mut rd = br.into_inner();
+    let mut stdin = tokio::io::stdin();
+    tokio::select! {
+        r = tokio::io::copy(&mut stdin, &mut wr) => { r?; }
+        r = async { let n = tokio::io::copy(&mut rd, &mut stdout).await; stdout.flush().await?; n } => { r?; }
+    }
+    Ok(())
+}
+
+/// `harnessr stream <id>`: announces the stream, then pipes raw bytes between stdin/stdout and the server.
+pub async fn stream_link(socket: &Path, id: &str) -> Result<()> {
+    let mut stream = UnixStream::connect(socket).await.map_err(|e| anyhow!("cannot reach harnessr server at {}: {e}", socket.display()))?;
+    stream.write_all(format!("{}\n", json!({"type": "stream", "id": id})).as_bytes()).await?;
+    let (mut rd, mut wr) = stream.into_split();
+    let mut stdin = tokio::io::stdin();
+    let mut stdout = tokio::io::stdout();
+    tokio::select! {
+        r = tokio::io::copy(&mut stdin, &mut wr) => { r?; }
+        r = async { let n = tokio::io::copy(&mut rd, &mut stdout).await; stdout.flush().await?; n } => { r?; }
+    }
+    Ok(())
 }
 
 /// `harnessr worker-link`: pipes stdin/stdout to the server's worker socket (run over SSH).

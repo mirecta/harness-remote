@@ -19,6 +19,11 @@ pub fn now() -> String {
     Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string()
 }
 
+fn totp(secret_b32: &str) -> Result<totp_rs::TOTP> {
+    let bytes = totp_rs::Secret::Encoded(secret_b32.to_string()).to_bytes().map_err(|e| anyhow!("bad TOTP secret: {e:?}"))?;
+    totp_rs::TOTP::new(totp_rs::Algorithm::SHA1, 6, 1, 30, bytes, Some("harnessr".into()), "remote desktop".into()).map_err(|e| anyhow!("{e}"))
+}
+
 fn in_minutes(m: i64) -> String {
     (Utc::now() + Duration::minutes(m)).format("%Y-%m-%dT%H:%M:%SZ").to_string()
 }
@@ -1214,6 +1219,84 @@ impl Store {
             .fetch_one(&self.pool)
             .await?;
         Ok(n > 0)
+    }
+
+    // ---------------------------------------------------- second factor (TOTP)
+
+    /// Whether this browser session passed the second factor recently.
+    pub async fn session_mfa_ok(&self, token: &str) -> Result<bool> {
+        let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM web_sessions WHERE token_hash = ? AND expires_at > ?2 AND mfa_until > ?2")
+            .bind(sha256_hex(token))
+            .bind(now())
+            .fetch_one(&self.pool)
+            .await?;
+        Ok(n > 0)
+    }
+
+    pub async fn set_session_mfa(&self, token: &str, minutes: i64) -> Result<()> {
+        sqlx::query("UPDATE web_sessions SET mfa_until = ? WHERE token_hash = ?").bind(in_minutes(minutes)).bind(sha256_hex(token)).execute(&self.pool).await?;
+        Ok(())
+    }
+
+    pub async fn totp_enabled(&self) -> Result<bool> {
+        Ok(self.setting("totp_secret").await?.is_some_and(|s| !s.is_empty()))
+    }
+
+    /// Starts enabling TOTP: a new secret waiting for its first code. Returns (secret base32, otpauth URL, QR PNG base64).
+    pub async fn totp_begin(&self) -> Result<(String, String, String)> {
+        let secret = totp_rs::Secret::generate_secret().to_encoded().to_string();
+        self.set_setting("totp_pending", &secret).await?;
+        let t = totp(&secret)?;
+        Ok((secret, t.get_url(), t.get_qr_base64().map_err(|e| anyhow!("{e}"))?))
+    }
+
+    pub async fn totp_pending(&self) -> Result<Option<(String, String, String)>> {
+        let Some(secret) = self.setting("totp_pending").await?.filter(|s| !s.is_empty()) else { return Ok(None) };
+        let t = totp(&secret)?;
+        Ok(Some((secret, t.get_url(), t.get_qr_base64().map_err(|e| anyhow!("{e}"))?)))
+    }
+
+    /// Finishes enabling TOTP when `code` matches the pending secret.
+    pub async fn totp_confirm(&self, code: &str) -> Result<bool> {
+        let Some(secret) = self.setting("totp_pending").await?.filter(|s| !s.is_empty()) else { return Ok(false) };
+        if !self.totp_check(&secret, code).await? {
+            return Ok(false);
+        }
+        self.set_setting("totp_secret", &secret).await?;
+        self.set_setting("totp_pending", "").await?;
+        Ok(true)
+    }
+
+    /// Verifies a code against the active secret (each code works only once).
+    pub async fn totp_verify(&self, code: &str) -> Result<bool> {
+        let Some(secret) = self.setting("totp_secret").await?.filter(|s| !s.is_empty()) else { return Ok(false) };
+        self.totp_check(&secret, code).await
+    }
+
+    pub async fn totp_disable(&self) -> Result<()> {
+        self.set_setting("totp_secret", "").await?;
+        self.set_setting("totp_pending", "").await?;
+        sqlx::query("UPDATE web_sessions SET mfa_until = NULL").execute(&self.pool).await?;
+        Ok(())
+    }
+
+    async fn totp_check(&self, secret: &str, code: &str) -> Result<bool> {
+        let code: String = code.chars().filter(|c| c.is_ascii_digit()).collect();
+        if code.len() != 6 {
+            return Ok(false);
+        }
+        let t = totp(secret)?;
+        let now_s = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs();
+        let step = now_s / 30;
+        let last: u64 = self.setting("totp_last_step").await?.and_then(|s| s.parse().ok()).unwrap_or(0);
+        // Accept the previous, current and next 30 s window, but never a window that was already used.
+        for s in [step - 1, step, step + 1] {
+            if s > last && t.generate(s * 30) == code {
+                self.set_setting("totp_last_step", &s.to_string()).await?;
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     pub async fn delete_session(&self, token: &str) -> Result<()> {
