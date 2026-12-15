@@ -21,6 +21,7 @@ document.querySelectorAll("[data-drop]").forEach((zone) => {
     render();
     submit();
   };
+  zone.addFiles = add;
   const render = () => {
     const btn = form && form.querySelector("[data-upload-btn]");
     if (btn) btn.hidden = !input.files.length;
@@ -53,7 +54,8 @@ document.querySelectorAll("[data-drop]").forEach((zone) => {
     });
     if (files.length) { e.preventDefault(); add(files); }
   });
-  // An auto-upload zone also takes images pasted anywhere on the page outside other forms.
+  // Images pasted on the page outside any form wait in the comment being written (sent with it). Only with the
+  // mouse over the images section do they upload straight to the task.
   auto && document.addEventListener("paste", (e) => {
     if (e.target.closest && e.target.closest("form")) return;
     const files = [...e.clipboardData.items].filter((i) => i.kind === "file").map((i, n) => {
@@ -61,7 +63,13 @@ document.querySelectorAll("[data-drop]").forEach((zone) => {
       const ext = (f.type.split("/")[1] || "png").replace("jpeg", "jpg");
       return new File([f], `paste-${Date.now()}-${n}.${ext}`, { type: f.type });
     });
-    if (files.length) { e.preventDefault(); add(files); }
+    if (!files.length) return;
+    e.preventDefault();
+    const comment = document.querySelector("form[data-comment]");
+    if (!comment || form.parentElement.matches(":hover")) { add(files); return; }
+    comment.querySelector("[data-drop]").addFiles(files);
+    comment.querySelector("textarea").focus({ preventScroll: true });
+    comment.scrollIntoView({ block: "center" });
   });
 });
 

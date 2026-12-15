@@ -108,7 +108,7 @@
   </section>
 
   <section>
-    <form method="post" action="/t/{{ task.id }}/comment" enctype="multipart/form-data" class="stack">
+    <form method="post" action="/t/{{ task.id }}/comment" enctype="multipart/form-data" data-comment class="stack">
       <textarea name="body" rows="3" placeholder="{{ t("task.comment_ph") }}"></textarea>
       {{ m.filedrop() }}
       <button class="primary">{{ t("task.add_comment") }}</button>
