@@ -312,6 +312,7 @@ const TABLE: &[(&str, &str, &str, &str)] = &[
     ("mode.dontAsk", "Deny unapproved", "Zamietnuť neschválené", "Zamítnout neschválené"),
     ("mode.bypassPermissions", "No questions (risky)", "Bez pýtania (riskantné)", "Bez ptaní (riskantní)"),
     ("ws.send", "Send", "Odoslať", "Odeslat"),
+    ("ws.to_bottom", "Jump to the latest message", "Skok na poslednú správu", "Skok na poslední zprávu"),
     ("ws.restart", "▶ Start new session", "▶ Spustiť novú session", "▶ Spustit novou session"),
     ("ws.restart_ph", "Session ended. Message for a new session on the same machine (empty = default prompt)…", "Session skončila. Správa pre novú session na tom istom stroji (prázdne = predvolený prompt)…", "Session skončila. Zpráva pro novou session na stejném stroji (prázdné = výchozí prompt)…"),
     ("ws.send_note", "Send without interrupting", "Poslať bez prerušenia", "Poslat bez přerušení"),

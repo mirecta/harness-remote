@@ -346,6 +346,38 @@
     const tools = new Map(), perms = new Map();
     let assistant = null, assistantText = "", thought = null, thoughtText = "", planEl = null, lastSeq = 0;
     const nearBottom = () => log.scrollHeight - log.scrollTop - log.clientHeight < 120;
+    // ↓ button: shown when scrolled up from the end of the chat.
+    const bottomBtn = $("#ws-bottom");
+    const syncBottom = () => {
+      if (!bottomBtn) return;
+      bottomBtn.hidden = nearBottom();
+      bottomBtn.style.bottom = ($("#composer").offsetHeight + 16) + "px";
+    };
+    log.addEventListener("scroll", syncBottom, { passive: true });
+    new ResizeObserver(syncBottom).observe(log);
+    new MutationObserver(syncBottom).observe(log, { childList: true, subtree: true, characterData: true });
+    bottomBtn && bottomBtn.addEventListener("click", () => log.scrollTo({ top: log.scrollHeight, behavior: "smooth" }));
+    // Other adapter options (effort, fast, …): one picker each, "Name: value".
+    const cfgBox = $("#ws-config"), cfgEls = new Map();
+    const renderConfig = (list) => {
+      if (!cfgBox || !Array.isArray(list)) return;
+      cfgBox.replaceChildren(); cfgEls.clear();
+      for (const c of list) {
+        const sel = document.createElement("select");
+        sel.title = c.description || c.name || c.id;
+        for (const o of c.options || []) {
+          const opt = document.createElement("option");
+          opt.value = o.id; opt.textContent = `${c.name || c.id}: ${o.name || o.id}`; if (o.description) opt.title = o.description;
+          sel.appendChild(opt);
+        }
+        if (c.value != null) sel.value = c.value;
+        sel.addEventListener("change", () => {
+          if (curStatus === "ended" || curStatus === "error") return;
+          postJSON(`/api/sessions/${SID}/config`, { config_id: c.id, value: sel.value }).catch((e) => add(errBox(e.message)));
+        });
+        cfgEls.set(c.id, sel); cfgBox.appendChild(sel);
+      }
+    };
     const add = (node) => { const stick = nearBottom(); log.append(node); if (stick) log.scrollTop = log.scrollHeight; };
     const flushAssistant = () => { if (assistant) { const stick = nearBottom(); assistant.innerHTML = md(assistantText); if (stick) log.scrollTop = log.scrollHeight; } };
     const breakText = () => { if (raf) { cancelAnimationFrame(raf); raf = 0; } flushAssistant(); assistant = null; assistantText = ""; thought = null; thoughtText = ""; };
@@ -525,6 +557,7 @@
               for (const o of u.configOptions || []) {
                 if (o.id === "model" && modelEl && o.currentValue) modelEl.value = o.currentValue;
                 if (o.id === "mode" && modeEl && o.currentValue) modeEl.value = o.currentValue;
+                if (cfgEls.has(o.id) && o.currentValue != null) cfgEls.get(o.id).value = o.currentValue;
               }
               break;
             case "usage_update": {
@@ -555,6 +588,8 @@
           if (ev.branch) { const br = $("#ws-branch"); br.hidden = false; br.textContent = "⎇ " + ev.branch; }
           if (ev.modes) fillSelect(modeEl, ev.modes, ev.mode);
           if (ev.models) fillSelect(modelEl, ev.models, ev.model);
+          if (ev.config) renderConfig(ev.config);
+          if (ev.config_value && cfgEls.has(ev.config_value.id)) cfgEls.get(ev.config_value.id).value = ev.config_value.value;
           if (ev.mode && modeEl) modeEl.value = ev.mode;
           if (ev.model && modelEl) modelEl.value = ev.model;
           if (ev.status === "idle" && !treeLoaded) { treeLoaded = true; loadTree(); loadStatus(); }

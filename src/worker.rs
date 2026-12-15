@@ -132,7 +132,8 @@ fn default_acp() -> Vec<String> {
     versions.sort();
     match versions.pop() {
         Some((_, entry)) => vec!["node".into(), entry.to_string_lossy().into_owned()],
-        None => vec!["npx".into(), "-y".into(), "@zed-industries/claude-agent-acp".into()],
+        // Without Zed: the current adapter package (the old @zed-industries one is stuck at old models).
+        None => vec!["npx".into(), "-y".into(), "@agentclientprotocol/claude-agent-acp".into()],
     }
 }
 
@@ -537,6 +538,14 @@ async fn handle(st: &Arc<State>, method: &str, p: &Value) -> Result<Value> {
             let s = session(st, p)?;
             s.acp.request("session/set_config_option", json!({"sessionId": s.acp_id, "configId": "model", "value": p["model"]})).await?;
             let _ = s.events.send(json!({"kind": "status", "status": status_of(&s), "model": p["model"]}));
+            Ok(json!({}))
+        }
+        "session.config" => {
+            // Any other select option the adapter offers (effort, fast, …).
+            let s = session(st, p)?;
+            let id = p["config_id"].as_str().ok_or_else(|| anyhow!("missing config_id"))?;
+            s.acp.request("session/set_config_option", json!({"sessionId": s.acp_id, "configId": id, "value": p["value"]})).await?;
+            let _ = s.events.send(json!({"kind": "status", "status": status_of(&s), "config_value": {"id": id, "value": p["value"]}}));
             Ok(json!({}))
         }
         "session.stop" => {
@@ -1033,6 +1042,19 @@ async fn start_inner(st: &Arc<State>, sid: &str, slug: &str, proj: &Project, p: 
             model = want;
         }
     }
+    // The rest of the adapter's select options, for pickers on the web (mode and model have their own).
+    let config: Vec<Value> = new["configOptions"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter(|o| o["type"] == "select" && o["id"] != "mode" && o["id"] != "model")
+                .map(|o| {
+                    let opts: Vec<Value> = o["options"].as_array().map(|x| x.iter().map(|x| json!({"id": x["value"], "name": x["name"], "description": x["description"]})).collect()).unwrap_or_default();
+                    json!({"id": o["id"], "name": o["name"], "description": o["description"], "value": o["currentValue"], "options": opts})
+                })
+                .collect()
+        })
+        .unwrap_or_default();
     let s = Arc::new(Session { acp, acp_id, cwd: cwd.clone(), running: AtomicUsize::new(0), events: events.clone(), inbox: Mutex::new(Vec::new()) });
     st.sessions.lock().unwrap().insert(sid.to_string(), s.clone());
     if st.stopped.lock().unwrap().remove(sid) {
@@ -1041,7 +1063,7 @@ async fn start_inner(st: &Arc<State>, sid: &str, slug: &str, proj: &Project, p: 
         let _ = events.send(json!({"kind": "status", "status": "ended"}));
         return Ok(json!({"cwd": cwd, "branch": branch, "stopped": true}));
     }
-    let _ = events.send(json!({"kind": "status", "status": "idle", "cwd": cwd, "branch": branch, "mode": mode, "modes": modes["availableModes"], "model": model, "models": models, "agent_session_id": s.acp_id}));
+    let _ = events.send(json!({"kind": "status", "status": "idle", "cwd": cwd, "branch": branch, "mode": mode, "modes": modes["availableModes"], "model": model, "models": models, "config": config, "agent_session_id": s.acp_id}));
     if let Some(text) = p["prompt"].as_str().filter(|t| !t.trim().is_empty()) {
         prompt(&s, text.to_string());
     }
