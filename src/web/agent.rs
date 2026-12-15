@@ -111,7 +111,7 @@ pub async fn files_page(State(app): State<App>, Path(slug): Path<String>, Query(
 /// UI strings used by workspace.js.
 fn js_strings() -> Value {
     let keys = [
-        "ws.send", "ws.cancel", "ws.stop", "ws.prompt_ph", "ws.files", "ws.changes", "ws.history", "ws.filter_ph", "ws.no_changes",
+        "ws.send", "ws.restart", "ws.restart_ph", "ws.cancel", "ws.stop", "ws.prompt_ph", "ws.files", "ws.changes", "ws.history", "ws.filter_ph", "ws.no_changes",
         "ws.commit", "ws.commit_ph", "ws.push", "ws.unmerged", "ws.merge", "ws.merge_push", "ws.merge_confirm", "ws.merged", "ws.in_sync", "ws.refresh", "ws.attach", "ws.attached", "ws.binary", "ws.download", "ws.rendered",
         "ws.source", "ws.thinking", "ws.plan", "ws.permission", "ws.status.starting", "ws.status.idle", "ws.status.running",
         "ws.status.ended", "ws.status.error", "ws.turn_end", "ws.offline", "ws.select_file", "ws.too_large", "ws.truncated",
@@ -154,13 +154,40 @@ pub async fn session_events(State(app): State<App>, Path(id): Path<String>, Quer
 
 /// POST /api/sessions/{id}/{action}  (prompt | permission | cancel | stop | mode | model)
 pub async fn session_action(State(app): State<App>, Path((id, action)): Path<(String, String)>, Json(body): Json<Value>) -> R {
-    if !matches!(action.as_str(), "prompt" | "permission" | "cancel" | "stop" | "mode" | "model" | "inbox") {
+    if !matches!(action.as_str(), "prompt" | "permission" | "cancel" | "stop" | "mode" | "model" | "inbox" | "restart") {
         return Err(anyhow::anyhow!("unknown action").into());
     }
     if action == "inbox" {
         let text = body["text"].as_str().filter(|t| !t.trim().is_empty()).ok_or_else(|| anyhow::anyhow!("empty message"))?;
         let r = app.hub.send_to_session(&id, "human", text, body["interrupt"].as_bool().unwrap_or(false)).await?;
         return Ok(Json(r).into_response());
+    }
+    if action == "restart" {
+        // An ended session cannot be revived: start a new one like it (same machine, task, mode, worktree).
+        let s = app.store.agent_session(&id).await?;
+        if !matches!(s.status.as_str(), "ended" | "error") {
+            return Err(anyhow::anyhow!("session is still running").into());
+        }
+        let project = app.store.project_by_id(s.project_id).await?;
+        let task = match s.task_id {
+            Some(t) => Some(app.store.task(t).await?),
+            None => None,
+        };
+        let text = body["text"].as_str().unwrap_or("").trim().to_string();
+        let prompt = if s.role == "dispatcher" {
+            crate::hub::dispatcher_prompt(&project.slug, &text, &s.worker)
+        } else if text.is_empty() {
+            crate::hub::default_prompt(task.as_ref(), &project.slug)
+        } else {
+            text
+        };
+        let worktree = s.cwd.contains("/harnessr-worktrees/");
+        let mode = if s.mode.is_empty() { "default" } else { &s.mode };
+        let new = app
+            .hub
+            .start_session(&s.worker, &project.slug, task.as_ref(), mode, "", worktree, &prompt, false, &s.role, "human")
+            .await?;
+        return Ok(Json(json!({"id": new.id})).into_response());
     }
     let res = app.hub.session_action(&id, &action, body).await;
     if action == "stop" {

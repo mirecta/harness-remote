@@ -25,7 +25,7 @@
       <span class="chip" id="ws-branch" hidden></span>
       {% if session %}
         {% if session.auto %}<span class="chip">⚡ {{ t("sess.auto") }}</span>{% endif %}
-        <span class="badge ss-{{ session.status }}" id="ws-status">{{ t("ws.status." ~ session.status) }}</span>
+        <span class="badge ss-{{ session.status }}" id="ws-status" data-status="{{ session.status }}">{{ t("ws.status." ~ session.status) }}</span>
         <select id="ws-mode" title="{{ t("sess.mode") }}">
           {% for md in ["default", "acceptEdits", "plan", "bypassPermissions"] %}
           <option value="{{ md }}" {% if md == session.mode %}selected{% endif %}>{{ t("mode." ~ md) }}</option>
@@ -47,7 +47,7 @@
             <p class="muted small">{{ t("ws.continue_remote") }}</p>
           </div>
         </details>
-        <button class="danger" id="ws-stop">{{ t("ws.stop") }}</button>
+        <button class="danger" id="ws-stop"{% if session.status == "ended" or session.status == "error" %} hidden{% endif %}>{{ t("ws.stop") }}</button>
       {% endif %}
     </div>
   </div>

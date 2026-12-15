@@ -359,13 +359,13 @@
       curStatus = s;
       const busy = s === "running";
       $("#ws-interrupt").hidden = !busy;
-      $("#ws-send").textContent = busy ? T("ws.send_note") : T("ws.send");
+      const ended = s === "ended" || s === "error";
+      $("#ws-send").textContent = ended ? T("ws.restart") : busy ? T("ws.send_note") : T("ws.send");
+      promptEl.placeholder = ended ? T("ws.restart_ph") : T("ws.prompt_ph");
       statusEl.className = "badge ss-" + s;
       statusEl.textContent = T("ws.status." + s);
-      const ended = s === "ended" || s === "error";
-      $("#composer").classList.toggle("disabled", ended);
-      promptEl.disabled = ended;
       $("#ws-cancel").hidden = s !== "running";
+      $("#ws-stop").hidden = ended;
     }
 
     const ICON = { read: "📖", edit: "✏️", delete: "🗑", move: "📦", search: "🔎", execute: "▶", think: "💭", fetch: "🌐", switch_mode: "🔀", other: "🔧" };
@@ -573,6 +573,7 @@
     }
 
     let treeLoaded = false;
+    if (statusEl) setStatus(statusEl.dataset.status);
     const es = new EventSource(`/api/sessions/${SID}/events`);
     es.onmessage = (m) => {
       const seq = Number(m.lastEventId || 0);
@@ -584,6 +585,14 @@
     $("#composer").addEventListener("submit", async (e) => {
       e.preventDefault();
       const text = promptEl.value.trim();
+      if (curStatus === "ended" || curStatus === "error") {
+        // An ended session cannot continue: start a new one like it and go there.
+        const btn = $("#ws-send");
+        btn.disabled = true;
+        try { const r = await postJSON(`/api/sessions/${SID}/restart`, { text }); location.href = `/s/${r.id}`; }
+        catch (err) { btn.disabled = false; add(errBox(err.message)); }
+        return;
+      }
       if (!text) return;
       promptEl.value = "";
       // While the agent works, a message does not interrupt it: it gets it at its next step.

@@ -547,8 +547,10 @@ async fn handle(st: &Arc<State>, method: &str, p: &Value) -> Result<Value> {
                 s.acp.kill().await;
                 let _ = s.events.send(json!({"kind": "status", "status": "ended"}));
             } else {
-                // Still starting: session_start drops it once the agent is up.
+                // Still starting: session_start drops it once the agent is up. Otherwise it is not running here
+                // (failed to start, worker restarted): tell the server it has ended.
                 st.stopped.lock().unwrap().insert(id.to_string());
+                let _ = st.out.send(json!({"type": "event", "session": id, "event": {"kind": "status", "status": "ended"}}).to_string());
             }
             Ok(json!({}))
         }
