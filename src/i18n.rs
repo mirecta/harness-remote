@@ -445,6 +445,7 @@ const TABLE: &[(&str, &str, &str, &str)] = &[
     ("ws.attach", "📎 Attach to task", "📎 Priložiť k tasku", "📎 Přiložit k úkolu"),
     ("ws.attached", "Attached to the task ✓", "Priložené k tasku ✓", "Přiloženo k úkolu ✓"),
     ("ws.binary", "Binary file", "Binárny súbor", "Binární soubor"),
+    ("ws.close_file", "Close file", "Zavrieť súbor", "Zavřít soubor"),
     ("ws.download", "Download", "Stiahnuť", "Stáhnout"),
     ("ws.rendered", "Rendered", "Náhľad", "Náhled"),
     ("ws.source", "Source", "Zdroj", "Zdroj"),

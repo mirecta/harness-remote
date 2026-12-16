@@ -751,3 +751,11 @@ header.top .viewer-nav { gap: .7rem; }
 /* an agent that stands still until the human answers */
 .ss-waiting { --c: var(--c-warn); } .ss-waiting::before { animation: pulse 1.2s infinite; }
 .ask-what { max-height: 9rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: .78rem; }
+.viewer-head > .row { flex: none; flex-wrap: nowrap; } .viewer-head .vpath { flex: 1; min-width: 0; }
+.vclose { flex: none; min-width: 2rem; justify-content: center; }
+/* Phones and tablets: list and opened file one under the other, each as tall as it needs. */
+@media (max-width: 1000px) {
+  .ws-panel, .pane { min-height: auto; flex: none; }
+  .files { height: auto; grid-template-rows: auto auto; }
+  .viewer { max-height: 85dvh; }
+}

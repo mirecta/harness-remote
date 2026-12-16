@@ -212,6 +212,22 @@
   // -------------------------------------------------------------- viewer
   const viewer = $("#viewer");
 
+  const nothingOpen = () => h("p", { class: "muted center" }, T("ws.select_file"));
+  const closeBtn = (fn) => h("button", { type: "button", class: "small-btn vclose", title: T("ws.close_file") + " (Esc)", "aria-label": T("ws.close_file"), onclick: fn }, "✕");
+  function closeFile() {
+    openPath = null;
+    history.replaceState(null, "", location.pathname + location.search);
+    treeEl.querySelectorAll(".tf.on").forEach((a) => a.classList.remove("on"));
+    viewer.replaceChildren(nothingOpen()); // stops a playing video too
+  }
+  const closeDiff = () => diffEl.replaceChildren(nothingOpen());
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape" || e.defaultPrevented || document.querySelector(".lightbox.open, details.pop[open]")) return;
+    if (e.target.closest("input, textarea, select")) return;
+    if (!$(".pane[data-pane=files]").hidden) { if (openPath) closeFile(); }
+    else if (!$(".pane[data-pane=changes]").hidden) closeDiff();
+  });
+
   async function openFile(path) {
     openPath = path;
     history.replaceState(null, "", "#" + encodeURI(path));
@@ -226,7 +242,7 @@
     const body = h("div", { class: "viewer-body" });
     viewer.replaceChildren(head, body);
     if (TASK) actions.append(h("button", { class: "small-btn", onclick: (e) => attach(path, e.target) }, T("ws.attach")));
-    actions.append(h("a", { class: "btn small-btn", href: url + "&dl=1", download: path.split("/").pop() }, T("ws.download")));
+    actions.append(h("a", { class: "btn small-btn", href: url + "&dl=1", download: path.split("/").pop() }, T("ws.download")), closeBtn(closeFile));
 
     if (IMG.includes(ext)) {
       body.append(h("div", { class: "imgview" }, h("img", { src: url, alt: path })));
@@ -310,6 +326,7 @@
       const d = await getJSON(api("git/diff", q));
       const head = h("div", { class: "viewer-head" }, h("span", { class: "vpath" }, path || T("ws.whole_diff")));
       if (path) head.append(h("button", { class: "small-btn", onclick: () => openFile(path) }, T("ws.files")));
+      head.append(closeBtn(closeDiff));
       diffEl.replaceChildren(head, renderUnified(d.diff));
       if (d.truncated) diffEl.append(h("p", { class: "muted" }, T("ws.truncated")));
     } catch (e) { diffEl.replaceChildren(errBox(e.message)); }
