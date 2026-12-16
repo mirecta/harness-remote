@@ -286,6 +286,7 @@ const TABLE: &[(&str, &str, &str, &str)] = &[
     ("task.to_bottom", "⤓ To bottom", "⤓ Na koniec", "⤓ Na konec"),
     ("task.files_for_task", "Files for the task", "Podklady k tasku", "Podklady k úkolu"),
     ("task.files_added", "Files added", "Pridané podklady", "Přidány podklady"),
+    ("err.delete_busy", "Not deleted: the task is open again, or an agent session is still on it (end the session first).", "Nezmazané: task je znova otvorený alebo je na ňom ešte session agenta (najprv ju ukonči).", "Nesmazáno: úkol je znovu otevřený nebo je na něm ještě session agenta (nejdřív ji ukonči)."),
     ("err.changes_need_comment", "When sending a task back, say what to change", "Pri vrátení tasku napíš, čo treba zmeniť", "Při vrácení úkolu napiš, co je potřeba změnit"),
     ("err.wrong_current_password", "Current password does not match", "Aktuálne heslo nesedí", "Aktuální heslo nesedí"),
     // memory

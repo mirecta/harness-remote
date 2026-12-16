@@ -92,6 +92,7 @@ pub async fn serve(store: Store) -> anyhow::Result<()> {
         .route("/settings/tokens/{id}/revoke", post(revoke_token))
         .route("/api/changes", get(changes))
         .route("/api/tasks/{id}/move", post(api_move))
+        .route("/api/tasks/{id}/delete", post(api_delete))
         .route("/t/{id}/shift", post(task_shift))
         .route("/p/{slug}/sort", post(sort_by_priority))
         .route("/p/{slug}/autopilot", post(autopilot_set))
@@ -1017,6 +1018,14 @@ async fn api_move(State(app): State<App>, Path(id): Path<i64>, Json(b): Json<Mov
         app.hub.merge_approved(id).await?;
     }
     Ok(Json(json!({"id": t.id, "status": t.status, "rank": t.rank})).into_response())
+}
+
+/// ✕ on a finished card of the board.
+async fn api_delete(State(app): State<App>, Path(id): Path<i64>) -> R {
+    if !app.store.delete_finished_task(id, HUMAN).await? {
+        return Err(anyhow::anyhow!(t("err.delete_busy")).into());
+    }
+    Ok(Json(json!({"deleted": id})).into_response())
 }
 
 #[derive(Deserialize)]

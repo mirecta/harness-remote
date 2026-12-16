@@ -653,3 +653,8 @@ table.stor { width: 100%; border-collapse: collapse; font-size: .9rem; }
 
 /* the card under the pointer while it is dragged */
 .drag-ghost { position: fixed; left: 0; top: 0; z-index: 100; margin: 0; pointer-events: none; opacity: .92; box-shadow: var(--shadow-lg); transition: none; will-change: transform; }
+
+/* delete a finished card */
+.card-del { margin: -.2rem -.35rem -.2rem auto; padding: 0 .4rem; min-height: 0; height: 1.5rem; line-height: 1; font-size: .8rem; border: 0; background: none; box-shadow: none; color: var(--muted); border-radius: 6px; opacity: .55; }
+.card:hover .card-del, .card-del:focus-visible { opacity: 1; }
+.card-del:hover { background: var(--c-bad); color: #fff; }

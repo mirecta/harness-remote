@@ -15,6 +15,9 @@
     <span class="num">#{{ t_.id }}</span>
     {% if show_project %}<span class="proj">{{ t_.project_slug }}</span>{% endif %}
     {{ prio(t_.priority) }}
+    {% if t_.status == "done" and not show_project %}<button type="button" class="card-del" title="{{ t("task.delete") }}" aria-label="{{ t("task.delete") }}" data-confirm="{{ t("task.delete_confirm") }}
+
+#{{ t_.id }} {{ t_.title }}">✕</button>{% endif %}
   </div>
   <div class="card-title">{{ t_.title }}</div>
   {% if t_.criteria_total > 0 %}

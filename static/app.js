@@ -160,6 +160,17 @@ document.querySelectorAll("form").forEach((f) =>
     card.addEventListener("click", (e) => { if (card.classList.contains("dragging")) e.preventDefault(); });
   });
 
+  // ✕ on finished cards (the card itself is a link).
+  board.querySelectorAll(".card-del").forEach((b) => b.addEventListener("click", async (e) => {
+    e.preventDefault(); e.stopPropagation();
+    if (!confirm(b.dataset.confirm)) return;
+    b.disabled = true;
+    const res = await fetch(`/api/tasks/${b.closest(".card").dataset.id}/delete`, { method: "POST" }).catch(() => null);
+    if (res && res.ok) { location.reload(); return; }
+    b.disabled = false;
+    alert(res ? new DOMParser().parseFromString(await res.text(), "text/html").body.querySelector(".error")?.textContent || res.status : "offline");
+  }));
+
   // The card that the pointer is above (drop position = before it).
   const after = (list, y) => {
     let best = null, bestOffset = -Infinity;
