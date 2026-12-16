@@ -351,28 +351,40 @@
     let follow = true;
     // ↓ button: shown when scrolled up from the end of the chat.
     const bottomBtn = $("#ws-bottom");
+    let lastTop = 0;
+    const toEnd = () => { log.scrollTop = log.scrollHeight; lastTop = log.scrollTop; };
     const syncBottom = () => {
-      if (follow) log.scrollTop = log.scrollHeight;
+      if (follow) toEnd();
       if (!bottomBtn) return;
       bottomBtn.hidden = nearBottom();
       bottomBtn.style.bottom = ($("#composer").offsetHeight + 16) + "px";
     };
-    // Only the user stops following (wheel/keys/touch/scrollbar drag); our own scrolls lag behind new content.
-    let dragging = false;
-    log.addEventListener("wheel", (e) => { if (e.deltaY < 0) follow = false; }, { passive: true });
-    log.addEventListener("touchmove", () => { follow = false; }, { passive: true });
+    // Only the user stops following (wheel/keys/touch/scrollbar drag), however little they scroll up, and only
+    // scrolling back down to the end starts it again. Our own scrolls set lastTop, so they never count as either.
+    let dragging = false, touchY = 0;
+    const gap = () => log.scrollHeight - log.scrollTop - log.clientHeight;
+    const userUp = () => {
+      follow = false;
+      // Nothing moved (short chat, or a box inside a message scrolled instead): still at the end, keep following.
+      setTimeout(() => { if (gap() < 2) follow = true; }, 400);
+    };
+    log.addEventListener("wheel", (e) => { if (e.deltaY < 0) userUp(); }, { passive: true });
+    log.addEventListener("touchstart", (e) => { touchY = e.touches[0].clientY; }, { passive: true });
+    log.addEventListener("touchmove", (e) => { if (e.touches[0].clientY > touchY + 3) userUp(); }, { passive: true });
     log.addEventListener("pointerdown", () => { dragging = true; });
-    window.addEventListener("pointerup", () => { dragging = false; });
-    log.addEventListener("keydown", (e) => { if (["ArrowUp", "PageUp", "Home"].includes(e.key)) follow = false; });
+    for (const t of ["pointerup", "pointercancel"]) window.addEventListener(t, () => { dragging = false; });
+    log.addEventListener("keydown", (e) => { if (["ArrowUp", "PageUp", "Home"].includes(e.key)) userUp(); });
     log.addEventListener("scroll", () => {
-      if (nearBottom()) follow = true;
-      else if (dragging) follow = false;
+      const top = log.scrollTop;
+      if (top > lastTop && gap() < 40) follow = true;
+      else if (dragging && top < lastTop) follow = false;
+      lastTop = top;
       syncBottom();
     }, { passive: true });
     new ResizeObserver(syncBottom).observe(log);
     new MutationObserver(syncBottom).observe(log, { childList: true, subtree: true, characterData: true });
-    window.addEventListener("load", () => { if (follow) log.scrollTop = log.scrollHeight; });
-    log.addEventListener("load", () => { if (follow) log.scrollTop = log.scrollHeight; }, true); // images in the chat
+    window.addEventListener("load", () => { if (follow) toEnd(); });
+    log.addEventListener("load", () => { if (follow) toEnd(); }, true); // images in the chat
     bottomBtn && bottomBtn.addEventListener("click", () => { follow = true; log.scrollTo({ top: log.scrollHeight, behavior: "smooth" }); });
     // Other adapter options (effort, fast, …): one picker each, "Name: value".
     const cfgBox = $("#ws-config"), cfgEls = new Map();
