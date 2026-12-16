@@ -2,14 +2,6 @@
 {% import "macros.html" as m %}
 {% block content %}
 <section>
-  <h2>{{ t("dash.workers") }}</h2>
-  {% if workers %}<div class="workers">{% for w in workers %}
-    <span class="chip {% if w.online %}on{% else %}off{% endif %}" title="{{ w.hostname }} {{ w.version }}{% if w.last_seen %} · {{ w.last_seen|ago }}{% endif %}"><span class="dot"></span>{{ w.name }} · {% if w.online %}{{ t("w.online") }}{% else %}{{ t("w.offline") }}{% endif %}</span>
-  {% endfor %}</div>{% else %}<p class="muted small">{{ t("dash.no_workers") }}</p>{% endif %}
-  {% if sessions %}<h3>{{ t("dash.sessions") }}</h3>{{ m.sessions_list(sessions) }}{% endif %}
-</section>
-
-<section>
   <div class="row between"><h2>{{ t("dash.projects") }}</h2>
     <details class="pop right"><summary class="btn">{{ t("dash.new_project") }}</summary>
       <form method="post" action="/projects" class="stack">
@@ -47,6 +39,14 @@
   <div class="cards">{% for x in active %}{{ m.card(x, true) }}{% endfor %}</div>
 </section>
 {% endif %}
+
+<section>
+  <h2>{{ t("dash.workers") }}</h2>
+  {% if workers %}<div class="workers">{% for w in workers %}
+    <span class="chip {% if w.online %}on{% else %}off{% endif %}" title="{{ w.hostname }} {{ w.version }}{% if w.last_seen %} · {{ w.last_seen|ago }}{% endif %}"><span class="dot"></span>{{ w.name }} · {% if w.online %}{{ t("w.online") }}{% else %}{{ t("w.offline") }}{% endif %}</span>
+  {% endfor %}</div>{% else %}<p class="muted small">{{ t("dash.no_workers") }}</p>{% endif %}
+  {% if sessions %}<h3>{{ t("dash.sessions") }}</h3>{{ m.sessions_list(sessions) }}{% endif %}
+</section>
 
 <section>
   <h2>{{ t("dash.recent") }}</h2>
