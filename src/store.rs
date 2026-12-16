@@ -74,6 +74,9 @@ pub struct TaskPatch {
 const ONLY_ON_TASK: &str = "s.status IN ('ended','error') AND s.task_id = ?1
     AND NOT EXISTS (SELECT 1 FROM session_tasks o WHERE o.session_id = s.id AND o.task_id != ?1)";
 
+/// How long the activity feed goes back.
+const ACTIVITY_MINUTES: i64 = 24 * 60;
+
 /// Lease (minutes) a task gets when the human answers the agent's question.
 const ANSWER_LEASE_MINUTES: i64 = 8 * 60;
 
@@ -148,12 +151,28 @@ impl Store {
         Ok(sqlx::query_as(
             "SELECT e.id, e.kind, e.author, e.body, e.created_at, e.task_id, t.title AS task_title, p.slug AS project_slug
              FROM events e LEFT JOIN tasks t ON t.id = e.task_id LEFT JOIN projects p ON p.id = e.project_id
-             WHERE (?1 IS NULL OR e.project_id = ?1) AND e.kind != 'reorder' ORDER BY e.id DESC LIMIT ?2",
+             WHERE (?1 IS NULL OR e.project_id = ?1) AND e.kind != 'reorder' AND e.created_at >= ?3 ORDER BY e.id DESC LIMIT ?2",
         )
         .bind(project_id)
         .bind(limit)
+        .bind(in_minutes(-ACTIVITY_MINUTES))
         .fetch_all(&self.pool)
         .await?)
+    }
+
+    /// Forgets old activity. What belongs to a task (comments, progress, reviews, commits, answers) is its history,
+    /// which agents read: it stays until the task is deleted; only a finished task loses its moves and edits.
+    pub async fn purge_activity(&self) -> Result<u64> {
+        // Not the newest one: ids must keep growing (agents remember the last one they have seen).
+        Ok(sqlx::query(
+            "DELETE FROM events WHERE created_at < ? AND id < (SELECT MAX(id) FROM events)
+               AND (task_id IS NULL OR (kind IN ('status','edited','release','reorder')
+                    AND task_id IN (SELECT id FROM tasks WHERE status IN ('done','cancelled'))))",
+        )
+        .bind(in_minutes(-ACTIVITY_MINUTES))
+        .execute(&self.pool)
+        .await?
+        .rows_affected())
     }
 
     /// Monotonic "something changed" marker for UI auto-refresh.
@@ -1078,6 +1097,17 @@ impl Store {
             .await?;
         self.event(m.project_id, None, "memory", author, &format!("Updated {}: {}", m.kind, title), json!({"memory_id": id})).await?;
         self.memory(id).await
+    }
+
+    pub async fn delete_memory(&self, id: i64, author: &str) -> Result<Memory> {
+        let m = self.memory(id).await?;
+        let mut tx = self.pool.begin().await?;
+        // Entries it replaced stay replaced.
+        sqlx::query("UPDATE memories SET superseded_by = NULL WHERE superseded_by = ?").bind(id).execute(&mut *tx).await?;
+        sqlx::query("DELETE FROM memories WHERE id = ?").bind(id).execute(&mut *tx).await?;
+        tx.commit().await?;
+        self.event(m.project_id, None, "memory", author, &format!("🗑 {}: {}", m.kind, m.title), json!({"deleted_memory": id})).await?;
+        Ok(m)
     }
 
     // -------------------------------------------------------------- handoffs

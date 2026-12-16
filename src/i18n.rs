@@ -303,6 +303,8 @@ const TABLE: &[(&str, &str, &str, &str)] = &[
     ("mem.inactive", "include inactive", "aj neaktívne", "i neaktivní"),
     ("mem.empty", "Nothing here yet. Agents record decisions and conventions here via add_memory.", "Nič tu nie je. Agenti sem zapisujú rozhodnutia a konvencie cez add_memory.", "Nic tu není. Agenti sem zapisují rozhodnutí a konvence přes add_memory."),
     ("mem.edit_title", "Edit #{id}", "Upraviť #{id}", "Upravit #{id}"),
+    ("mem.delete", "delete", "zmazať", "smazat"),
+    ("mem.delete_confirm", "Delete this memory entry for good? Agents will no longer know it.", "Natrvalo zmazať tento záznam z pamäte? Agenti ho už nebudú poznať.", "Natrvalo smazat tento záznam z paměti? Agenti ho už nebudou znát."),
     ("mem.f_title", "Title", "Nadpis", "Nadpis"),
     ("mem.f_body", "Content", "Obsah", "Obsah"),
     ("mem.f_tags", "Tags", "Tagy", "Tagy"),
@@ -312,7 +314,7 @@ const TABLE: &[(&str, &str, &str, &str)] = &[
     ("ms.archived", "archived", "archivované", "archivováno"),
     // activity
     ("act.title", "📜 Activity", "📜 Aktivita", "📜 Aktivita"),
-    ("act.hint", "Audit log — everything you or the agents did (last 300 events).", "Audit log — všetko, čo ty alebo agenti spravili (posledných 300 udalostí).", "Audit log — vše, co jsi ty nebo agenti udělali (posledních 300 událostí)."),
+    ("act.hint", "The last 24 hours; older activity is deleted. The history of a task stays on the task until you delete it.", "Posledných 24 hodín, staršia aktivita sa maže. História tasku ostáva v tasku, kým ho nezmažeš.", "Posledních 24 hodin, starší aktivita se maže. Historie úkolu zůstává v úkolu, dokud ho nesmažeš."),
     // settings
     ("set.title", "⚙ Settings", "⚙ Nastavenia", "⚙ Nastavení"),
     ("set.connect", "Connecting an agent (Zed / Claude Code)", "Pripojenie agenta (Zed / Claude Code)", "Připojení agenta (Zed / Claude Code)"),

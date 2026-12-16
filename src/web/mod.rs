@@ -48,6 +48,9 @@ pub async fn serve(store: Store) -> anyhow::Result<()> {
             if let Err(e) = bg.expire_leases().await {
                 tracing::warn!("expire_leases: {e:#}");
             }
+            if let Err(e) = bg.purge_activity().await {
+                tracing::warn!("purge_activity: {e:#}");
+            }
             tokio::time::sleep(std::time::Duration::from_secs(60)).await;
         }
     });
@@ -61,6 +64,7 @@ pub async fn serve(store: Store) -> anyhow::Result<()> {
         .route("/p/{slug}/memory", get(project_memory).post(add_project_memory))
         .route("/memory", get(global_memory).post(add_global_memory))
         .route("/m/{id}", get(memory_edit).post(memory_save))
+        .route("/m/{id}/delete", post(memory_delete))
         .route("/activity", get(activity))
         .route("/t/{id}", get(task_page))
         .route("/t/{id}/comment", post(task_comment))
@@ -918,6 +922,16 @@ async fn memory_edit(State(app): State<App>, Path(id): Path<i64>) -> R {
 
 async fn memory_save(State(app): State<App>, Path(id): Path<i64>, Form(f): Form<MemoryForm>) -> R {
     let m = app.store.update_memory(id, &f.title, &f.body, &f.tags, f.status.as_deref().unwrap_or("active"), HUMAN).await?;
+    memory_list(&app, &m).await
+}
+
+async fn memory_delete(State(app): State<App>, Path(id): Path<i64>) -> R {
+    let m = app.store.delete_memory(id, HUMAN).await?;
+    memory_list(&app, &m).await
+}
+
+/// Back to the list a memory is (or was) in.
+async fn memory_list(app: &App, m: &crate::model::Memory) -> R {
     match m.project_id {
         Some(pid) => back(format!("/p/{}/memory", app.store.project_by_id(pid).await?.slug)),
         None => back("/memory"),

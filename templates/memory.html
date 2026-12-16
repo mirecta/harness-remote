@@ -32,7 +32,9 @@
         {% if project and not mem.project_id %}<span class="badge">{{ t("common.global") }}</span>{% endif %}
         {% if mem.status != 'active' %}<span class="badge">{{ mem.status|mstatus }}{% if mem.superseded_by %} → #{{ mem.superseded_by }}{% endif %}</span>{% endif %}
       </div>
-      <div class="small muted">#{{ mem.id }} · {{ m.author(mem.author) }} · {{ mem.updated_at|ago }} · <a href="/m/{{ mem.id }}">{{ t("common.edit") }}</a></div>
+      <div class="small muted">#{{ mem.id }} · {{ m.author(mem.author) }} · {{ mem.updated_at|ago }} · <a href="/m/{{ mem.id }}">{{ t("common.edit") }}</a> · <form method="post" action="/m/{{ mem.id }}/delete" class="inline"><button class="link" data-confirm="{{ t("mem.delete_confirm") }}
+
+#{{ mem.id }} {{ mem.title }}" onclick="return confirm(this.dataset.confirm)">{{ t("mem.delete") }}</button></form></div>
     </div>
     <div class="md">{{ mem.body|markdown }}</div>
     {% if mem.tags %}<div class="small muted">🏷 {{ mem.tags }}</div>{% endif %}

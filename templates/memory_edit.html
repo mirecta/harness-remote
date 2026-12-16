@@ -8,6 +8,9 @@
   <label>{{ t("mem.f_body") }} <textarea name="body" rows="14">{{ m.body }}</textarea></label>
   <label>{{ t("mem.f_tags") }} <input name="tags" value="{{ m.tags }}"></label>
   <label>{{ t("mem.f_status") }} <select name="status">{% for s in ["active","superseded","archived"] %}<option value="{{ s }}" {% if s == m.status %}selected{% endif %}>{{ s|mstatus }}</option>{% endfor %}</select></label>
-  <button class="primary">{{ t("common.save") }}</button>
+  <div class="row between"><button class="primary">{{ t("common.save") }}</button>
+    <button class="danger" formaction="/m/{{ m.id }}/delete" formnovalidate data-confirm="{{ t("mem.delete_confirm") }}
+
+#{{ m.id }} {{ m.title }}" onclick="return confirm(this.dataset.confirm)">🗑 {{ t("mem.delete") }}</button></div>
 </form>
 {% endblock %}
