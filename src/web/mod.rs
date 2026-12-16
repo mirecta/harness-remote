@@ -67,6 +67,7 @@ pub async fn serve(store: Store) -> anyhow::Result<()> {
         .route("/t/{id}/files/{aid}/delete", post(task_file_delete))
         .route("/t/{id}/status", post(task_status))
         .route("/t/{id}/review", post(task_review))
+        .route("/t/{id}/merge", post(task_merge))
         .route("/t/{id}/answer", post(task_answer))
         .route("/t/{id}/edit", post(task_edit))
         .route("/t/{id}/delete", post(task_delete))
@@ -636,7 +637,11 @@ struct StatusForm {
 }
 
 async fn task_status(State(app): State<App>, Path(id): Path<i64>, Form(f): Form<StatusForm>) -> R {
+    let was = app.store.task(id).await?.status;
     app.store.set_status(id, &f.status, HUMAN, &f.note).await?;
+    if was == "review" && f.status == "done" {
+        app.hub.merge_approved(id).await?;
+    }
     back(format!("/t/{id}"))
 }
 
@@ -648,6 +653,15 @@ async fn task_review(State(app): State<App>, Path(id): Path<i64>, up: Upload) ->
     }
     let (_, ev) = app.store.review(id, approve, &comment).await?;
     save_files(&app, id, Some(ev), &up.files, "").await?;
+    if approve && up.checked("merge") {
+        app.hub.merge_approved(id).await?;
+    }
+    back(format!("/t/{id}"))
+}
+
+/// "Merge and push" on a finished task.
+async fn task_merge(State(app): State<App>, Path(id): Path<i64>) -> R {
+    app.hub.merge_approved(id).await?;
     back(format!("/t/{id}"))
 }
 
@@ -964,7 +978,11 @@ struct MoveBody {
 
 /// Drag & drop on the board.
 async fn api_move(State(app): State<App>, Path(id): Path<i64>, Json(b): Json<MoveBody>) -> R {
+    let was = app.store.task(id).await?.status;
     let t = app.store.move_task(id, b.status.as_deref(), b.before, HUMAN).await?;
+    if was == "review" && t.status == "done" {
+        app.hub.merge_approved(id).await?;
+    }
     Ok(Json(json!({"id": t.id, "status": t.status, "rank": t.rank})).into_response())
 }
 

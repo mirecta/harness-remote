@@ -19,6 +19,7 @@ use tokio_stream::wrappers::BroadcastStream;
 use super::{back, App, R};
 use crate::hub::default_prompt;
 use crate::i18n::t;
+use crate::worker::worktree_task;
 
 const WS_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -94,11 +95,6 @@ pub async fn session_page(State(app): State<App>, Path(id): Path<String>) -> R {
         context! { session => s, project, task, worker => s.worker, root, roots, online,
                    i18n => js_strings() },
     )
-}
-
-/// The task a worktree folder (…/<project>/task-<id>) was made for.
-fn worktree_task(cwd: &str) -> Option<i64> {
-    cwd.rsplit('/').next()?.strip_prefix("task-")?.parse().ok()
 }
 
 /// Link to the files of a task: the worktree its latest session works in, or else the main folder.

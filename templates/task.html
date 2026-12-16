@@ -41,6 +41,7 @@
     <form method="post" action="/t/{{ task.id }}/review" enctype="multipart/form-data" class="stack">
       <textarea name="comment" rows="3" placeholder="{{ t("task.review_comment_ph") }}"></textarea>
       {{ m.filedrop() }}
+      <label class="check"><input type="checkbox" name="merge" checked> {{ t("merge.on_approve") }}</label>
       <div class="row">
         <button name="decision" value="approve" class="primary">{{ t("task.approve") }}</button>
         <button name="decision" value="changes" class="danger">{{ t("task.request_changes") }}</button>
@@ -127,6 +128,7 @@
         {% for s in statuses %}<option value="{{ s }}" {% if s == task.status %}selected{% endif %}>{{ s|status_label }}</option>{% endfor %}
       </select></label>
     </form>
+    {% if task.status == "done" %}<form method="post" action="/t/{{ task.id }}/merge" onsubmit="return confirm(this.dataset.ask)" data-ask="{{ t("merge.confirm") }}"><button title="{{ t("merge.hint") }}">🔀 {{ t("merge.button") }}</button></form>{% endif %}
   </section>
   <section>
     <div class="small muted">{{ t("task.order") }}</div>

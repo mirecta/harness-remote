@@ -545,6 +545,41 @@ impl Hub {
         Ok(json!({"message_id": msg.id, "delivery": r["via"]}))
     }
 
+    /// The human approved a task: have its work committed, merged and pushed. Told to the agent that is still there,
+    /// else to a new one in the same folder on the same machine. What happened is written on the task.
+    pub async fn merge_approved(self: &Arc<Self>, task_id: i64) -> Result<()> {
+        let task = self.store.task(task_id).await?;
+        let note = match self.start_merge(&task).await {
+            Ok(n) => n,
+            Err(e) => format!("⚠ {}: {e:#}", crate::i18n::t("merge.failed")),
+        };
+        self.store.event(Some(task.project_id), Some(task.id), "comment", "system", &note, json!({"merge": true})).await?;
+        Ok(())
+    }
+
+    async fn start_merge(self: &Arc<Self>, task: &Task) -> Result<String> {
+        use crate::i18n::t;
+        let text = merge_prompt(task);
+        if let Some(s) = self.store.live_sessions_for_task(task.id).await?.first() {
+            self.send_to_session(&s.id, "human", &text, false).await?;
+            return Ok(format!("🔀 {} [{}](/s/{})", t("merge.told"), s.worker, s.id));
+        }
+        let sessions = self.store.agent_sessions(None, Some(task.id), 20).await?;
+        let Some(last) = sessions.iter().find(|s| s.role != "dispatcher" && !s.cwd.is_empty()) else {
+            // Done outside harnessr sessions (Zed, terminal): whoever claimed it last gets it with its next harnessr call.
+            let Some(agent) = self.store.last_claimer(task.id).await? else { bail!("{}", t("merge.nobody")) };
+            self.store.inbox_add(None, Some(task.id), "human", &text).await?;
+            return Ok(format!("🔀 {} {agent}", t("merge.inbox")));
+        };
+        let project = self.store.project_by_id(task.project_id).await?;
+        let prompt = format!("{text}\n\nFirst call get_context(project=\"{}\") and get_task(task_id={}). Nobody is watching live: do only this and end your turn.", project.slug, task.id);
+        let mode = if last.mode.is_empty() { "default" } else { &last.mode };
+        let worktree = crate::worker::worktree_task(&last.cwd);
+        // auto: the session ends by itself after the turn.
+        let s = self.start_session(&last.worker, &project.slug, Some(task), mode, "", worktree, &prompt, true, "agent", "approval").await?;
+        Ok(format!("🔀 {} [{}](/s/{})", t("merge.started"), s.worker, s.id))
+    }
+
     /// Deletes a message the session's agent has not got yet.
     pub async fn delete_from_inbox(self: &Arc<Self>, session: &str, id: i64) -> Result<()> {
         let s = self.store.agent_session(session).await?;
@@ -912,12 +947,28 @@ pub fn default_prompt(task: Option<&Task>, slug: &str) -> String {
              2. claim_task(task_id={id}), then implement it. Follow the project memory. Post progress, check criteria, commit and link_commit.\n\
              3. For UI work upload screenshots before finishing.\n\
              4. If a product/design decision is unclear, ask_question.\n\
-             5. When done: finish_task with a summary and how to verify, then write_handoff.",
+             5. When done: finish_task with a summary and how to verify, then write_handoff. Before finish_task everything is committed and the task branch pushed.\n\
+             6. The human's approval means: merge the work into the default branch and push it (you are told when).",
             id = t.id,
             title = t.title
         ),
         None => format!("Call get_context(project=\"{slug}\") and give me a short overview of the project state, then wait for instructions."),
     }
+}
+
+/// What an agent does after the human approved its task.
+fn merge_prompt(task: &Task) -> String {
+    format!(
+        "The human approved task #{id} \"{title}\". Now get its work into the default branch, without asking again:\n\
+         1. Find every repository with work of this task (also linked ones outside this folder; see the linked commits and the task branch{branch}). Commit what is left of this task; leave changes that are not yours alone.\n\
+         2. In each repository: git fetch, merge the remote default branch into the task branch, resolve conflicts, and run the build/tests if anything was merged in. Then push the task branch, and push it to the default branch as a fast-forward (git push origin HEAD:<default>). If that is rejected because someone pushed meanwhile, fetch, merge and try again. Never force push. Without a remote, merge locally.\n\
+         3. If the main checkout on this machine is clean and on the default branch, git pull --ff-only there.\n\
+         4. If it is already merged and pushed, change nothing. If a conflict needs a decision of the human or the tests fail, do not push to the default branch.\n\
+         5. post_progress on #{id}: per repository what was merged and pushed (commit), or exactly what is in the way.",
+        id = task.id,
+        title = task.title,
+        branch = if task.branch.is_empty() { String::new() } else { format!(" `{}`", task.branch) },
+    )
 }
 
 fn auto_prompt(task: &Task, slug: &str) -> String {

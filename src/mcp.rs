@@ -349,7 +349,7 @@ impl Server {
             "finish_task" => {
                 let t = s.finish(req_i64(a, "task_id")?, me, &req_str(a, "summary")?).await?;
                 Reply::Text(if t.status == "review" {
-                    format!("Task #{} is now waiting for human review{}.", t.id, self.notified())
+                    format!("Task #{} is now waiting for human review{}. If anything of it is not committed or its branch not pushed yet, do that now. Merge it into the default branch once the human approves.", t.id, self.notified())
                 } else {
                     format!("Task #{} is done.", t.id)
                 })
@@ -360,7 +360,8 @@ impl Server {
             }
             "set_status" => {
                 let t = s.set_status(req_i64(a, "task_id")?, &req_str(a, "status")?, me, &opt_str(a, "note").unwrap_or_default()).await?;
-                Reply::Text(format!("Task #{} is now '{}'.", t.id, t.status))
+                let merge = if t.status == "done" { " If its work is not in the default branch yet, merge and push it now (every repository you touched, no force push) and post_progress the result." } else { "" };
+                Reply::Text(format!("Task #{} is now '{}'.{merge}", t.id, t.status))
             }
             "move_task" => {
                 let id = req_i64(a, "task_id")?;
@@ -604,7 +605,7 @@ Workflow:
 3. While working: post_progress at meaningful steps, check acceptance criteria as you meet them, link_commit for commits (suggested branch task/<id>-<slug>). Your lease lasts a limited time and is renewed by any call with the task_id.
 4. Unsure about a product/design decision? ask_question instead of guessing, then continue with work that does not depend on the answer; when nothing is left, call wait_for_answer (it blocks for up to hours until the human answers on the web) instead of ending your turn.
 5. UI / graphics work: take screenshots of the result and upload them (see below) before finish_task, so the human can review visually.
-6. finish_task with a summary (what, how to verify). Review feedback comes back as a 'review' event and the task returns to todo.
+6. Commit everything and push the task branch, then finish_task with a summary (what, how to verify). Review feedback comes back as a 'review' event and the task returns to todo. Approval by the human (on the web, or in the chat with you) means the work belongs in the default branch: merge and push it in every repository you touched, without asking again and without force pushing, and post_progress the result.
 7. Record lasting decisions/conventions/gotchas with add_memory (search_memory first to avoid duplicates; use supersedes when one changes).
 8. Before the session ends, write_handoff.
 

@@ -1264,6 +1264,11 @@ impl Store {
         Ok(())
     }
 
+    /// The agent that claimed the task last.
+    pub async fn last_claimer(&self, task_id: i64) -> Result<Option<String>> {
+        Ok(sqlx::query_scalar("SELECT author FROM events WHERE task_id = ? AND kind = 'claim' ORDER BY id DESC LIMIT 1").bind(task_id).fetch_optional(&self.pool).await?)
+    }
+
     pub async fn inbox_pending_for_task(&self, task_id: i64) -> Result<i64> {
         Ok(sqlx::query_scalar(
             "SELECT COUNT(*) FROM inbox i LEFT JOIN agent_sessions s ON s.id = i.session_id
@@ -1287,7 +1292,8 @@ impl Store {
     pub async fn inbox_take_for_agent(&self, agent: &str, task_id: Option<i64>) -> Result<Vec<InboxMessage>> {
         let msgs: Vec<InboxMessage> = sqlx::query_as(
             "SELECT i.* FROM inbox i JOIN tasks t ON t.id = i.task_id
-             WHERE i.delivered_at IS NULL AND i.session_id IS NULL AND (t.assignee = ?1 OR i.task_id = ?2) ORDER BY i.id",
+             WHERE i.delivered_at IS NULL AND i.session_id IS NULL AND (t.assignee = ?1 OR i.task_id = ?2
+               OR (t.status = 'done' AND ?1 = (SELECT e.author FROM events e WHERE e.task_id = t.id AND e.kind = 'claim' ORDER BY e.id DESC LIMIT 1))) ORDER BY i.id",
         )
         .bind(agent)
         .bind(task_id)

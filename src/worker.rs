@@ -946,6 +946,11 @@ fn root(st: &State, p: &Value) -> Result<PathBuf> {
     Ok(path)
 }
 
+/// The task a worktree folder (…/<project>/task-<id>) was made for.
+pub fn worktree_task(cwd: &str) -> Option<i64> {
+    cwd.rsplit('/').next()?.strip_prefix("task-")?.parse().ok()
+}
+
 fn same_dir(a: &Path, b: &Path) -> bool {
     match (a.canonicalize(), b.canonicalize()) {
         (Ok(x), Ok(y)) => x == y,
