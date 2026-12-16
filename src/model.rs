@@ -117,6 +117,14 @@ pub struct Event {
     pub created_at: String,
 }
 
+/// A read-only user and the ids of the projects they may see.
+#[derive(Debug, Clone, Serialize)]
+pub struct Viewer {
+    pub id: i64,
+    pub name: String,
+    pub projects: Vec<i64>,
+}
+
 /// Event row with project/task names for the activity feed.
 #[derive(Debug, Clone, Serialize, sqlx::FromRow)]
 pub struct FeedEvent {

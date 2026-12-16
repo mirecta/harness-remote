@@ -32,6 +32,21 @@ pub fn sha256_hex(s: &str) -> String {
     hex::encode(Sha256::digest(s.as_bytes()))
 }
 
+fn hash_password(password: &str) -> Result<String> {
+    use argon2::password_hash::{rand_core::OsRng, PasswordHasher, SaltString};
+    if password.len() < 8 {
+        bail!("password must have at least 8 characters");
+    }
+    let salt = SaltString::generate(&mut OsRng);
+    Ok(argon2::Argon2::default().hash_password(password.as_bytes(), &salt).map_err(|e| anyhow!("{e}"))?.to_string())
+}
+
+fn password_matches(password: &str, hash: &str) -> Result<bool> {
+    use argon2::password_hash::{PasswordHash, PasswordVerifier};
+    let parsed = PasswordHash::new(hash).map_err(|e| anyhow!("{e}"))?;
+    Ok(argon2::Argon2::default().verify_password(password.as_bytes(), &parsed).is_ok())
+}
+
 pub fn random_token() -> String {
     use rand::RngCore;
     let mut b = [0u8; 32];
@@ -1573,38 +1588,33 @@ impl Store {
     }
 
     pub async fn set_password(&self, password: &str) -> Result<()> {
-        use argon2::password_hash::{rand_core::OsRng, PasswordHasher, SaltString};
-        if password.len() < 8 {
-            bail!("password must have at least 8 characters");
-        }
-        let salt = SaltString::generate(&mut OsRng);
-        let hash = argon2::Argon2::default().hash_password(password.as_bytes(), &salt).map_err(|e| anyhow!("{e}"))?.to_string();
-        self.set_setting("password_hash", &hash).await?;
+        self.set_setting("password_hash", &hash_password(password)?).await?;
         // Log out all existing sessions.
         sqlx::query("DELETE FROM web_sessions").execute(&self.pool).await?;
         Ok(())
     }
 
     pub async fn check_password(&self, password: &str) -> Result<bool> {
-        use argon2::password_hash::{PasswordHash, PasswordVerifier};
         let Some(stored) = self.setting("password_hash").await? else { return Ok(false) };
-        let parsed = PasswordHash::new(&stored).map_err(|e| anyhow!("{e}"))?;
-        Ok(argon2::Argon2::default().verify_password(password.as_bytes(), &parsed).is_ok())
+        password_matches(password, &stored)
     }
 
-    pub async fn create_session(&self) -> Result<String> {
+    /// Logs in the owner (`viewer` None) or a read-only user.
+    pub async fn create_session(&self, viewer: Option<i64>) -> Result<String> {
         let token = random_token();
-        sqlx::query("INSERT INTO web_sessions (token_hash, expires_at) VALUES (?, ?)")
+        sqlx::query("INSERT INTO web_sessions (token_hash, expires_at, viewer_id) VALUES (?, ?, ?)")
             .bind(sha256_hex(&token))
             .bind(in_minutes(60 * 24 * 30))
+            .bind(viewer)
             .execute(&self.pool)
             .await?;
         sqlx::query("DELETE FROM web_sessions WHERE expires_at < ?").bind(now()).execute(&self.pool).await?;
         Ok(token)
     }
 
+    /// Whether this is a session of the owner (read-only users: [`Self::session_viewer`]).
     pub async fn session_valid(&self, token: &str) -> Result<bool> {
-        let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM web_sessions WHERE token_hash = ? AND expires_at > ?")
+        let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM web_sessions WHERE token_hash = ? AND expires_at > ? AND viewer_id IS NULL")
             .bind(sha256_hex(token))
             .bind(now())
             .fetch_one(&self.pool)
@@ -1612,11 +1622,94 @@ impl Store {
         Ok(n > 0)
     }
 
+    // ---------------------------------------------------- read-only users
+
+    pub async fn viewers(&self) -> Result<Vec<Viewer>> {
+        let rows: Vec<(i64, String)> = sqlx::query_as("SELECT id, name FROM viewers ORDER BY name").fetch_all(&self.pool).await?;
+        let mut out = Vec::new();
+        for (id, name) in rows {
+            out.push(Viewer { id, name, projects: self.viewer_projects(id).await? });
+        }
+        Ok(out)
+    }
+
+    async fn viewer_projects(&self, id: i64) -> Result<Vec<i64>> {
+        Ok(sqlx::query_scalar("SELECT project_id FROM viewer_projects WHERE viewer_id = ?").bind(id).fetch_all(&self.pool).await?)
+    }
+
+    /// The read-only user of this browser session, with the projects allowed right now.
+    pub async fn session_viewer(&self, token: &str) -> Result<Option<Viewer>> {
+        let row: Option<(i64, String)> =
+            sqlx::query_as("SELECT v.id, v.name FROM web_sessions s JOIN viewers v ON v.id = s.viewer_id WHERE s.token_hash = ? AND s.expires_at > ?")
+                .bind(sha256_hex(token))
+                .bind(now())
+                .fetch_optional(&self.pool)
+                .await?;
+        let Some((id, name)) = row else { return Ok(None) };
+        Ok(Some(Viewer { id, name, projects: self.viewer_projects(id).await? }))
+    }
+
+    pub async fn check_viewer(&self, name: &str, password: &str) -> Result<Option<i64>> {
+        let row: Option<(i64, String)> = sqlx::query_as("SELECT id, password_hash FROM viewers WHERE name = ?").bind(name).fetch_optional(&self.pool).await?;
+        let Some((id, hash)) = row else {
+            // Take as long as for a name that exists.
+            let _ = hash_password("no such user");
+            return Ok(None);
+        };
+        Ok(password_matches(password, &hash)?.then_some(id))
+    }
+
+    pub async fn create_viewer(&self, name: &str, password: &str, projects: &[i64]) -> Result<i64> {
+        let name = name.trim();
+        if name.is_empty() {
+            bail!("name is empty");
+        }
+        let hash = hash_password(password)?;
+        let mut tx = self.pool.begin().await?;
+        let id = sqlx::query("INSERT INTO viewers (name, password_hash) VALUES (?, ?)")
+            .bind(name)
+            .bind(hash)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| match &e {
+                sqlx::Error::Database(d) if d.is_unique_violation() => anyhow!(crate::i18n::t("view.name_taken")),
+                _ => e.into(),
+            })?
+            .last_insert_rowid();
+        for p in projects {
+            sqlx::query("INSERT OR IGNORE INTO viewer_projects (viewer_id, project_id) VALUES (?, ?)").bind(id).bind(p).execute(&mut *tx).await?;
+        }
+        tx.commit().await?;
+        Ok(id)
+    }
+
+    /// Sets the allowed projects; a non-empty password replaces the old one and logs the user out everywhere.
+    pub async fn update_viewer(&self, id: i64, password: &str, projects: &[i64]) -> Result<()> {
+        let hash = if password.is_empty() { None } else { Some(hash_password(password)?) };
+        let mut tx = self.pool.begin().await?;
+        if let Some(hash) = hash {
+            sqlx::query("UPDATE viewers SET password_hash = ? WHERE id = ?").bind(hash).bind(id).execute(&mut *tx).await?;
+            sqlx::query("DELETE FROM web_sessions WHERE viewer_id = ?").bind(id).execute(&mut *tx).await?;
+        }
+        sqlx::query("DELETE FROM viewer_projects WHERE viewer_id = ?").bind(id).execute(&mut *tx).await?;
+        for p in projects {
+            sqlx::query("INSERT OR IGNORE INTO viewer_projects (viewer_id, project_id) VALUES (?, ?)").bind(id).bind(p).execute(&mut *tx).await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Their sessions go with them (foreign key).
+    pub async fn delete_viewer(&self, id: i64) -> Result<()> {
+        sqlx::query("DELETE FROM viewers WHERE id = ?").bind(id).execute(&self.pool).await?;
+        Ok(())
+    }
+
     // ---------------------------------------------------- second factor (TOTP)
 
     /// Whether this browser session passed the second factor recently.
     pub async fn session_mfa_ok(&self, token: &str) -> Result<bool> {
-        let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM web_sessions WHERE token_hash = ? AND expires_at > ?2 AND mfa_until > ?2")
+        let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM web_sessions WHERE token_hash = ? AND expires_at > ?2 AND mfa_until > ?2 AND viewer_id IS NULL")
             .bind(sha256_hex(token))
             .bind(now())
             .fetch_one(&self.pool)

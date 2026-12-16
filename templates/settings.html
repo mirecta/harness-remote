@@ -2,6 +2,8 @@
 {% block title %}{{ t("nav.settings") }} · harnessr{% endblock %}
 {% block main_class %}settings{% endblock %}
 {% block content %}
+{% macro project_ticks(on) %}<div class="small muted">{{ t("view.projects") }}</div>
+{% for p in projects %}<label class="check"><input type="checkbox" name="project" value="{{ p.id }}" {% if p.id in on %}checked{% endif %}> {{ p.name }}</label>{% endfor %}{% endmacro %}
 <h1>{{ t("set.title") }}</h1>
 
 <section>
@@ -65,6 +67,31 @@
     <p class="small muted">{{ t("set.totp_hint") }}</p>
     <form method="post" action="/settings/totp/start"><button class="primary">{{ t("set.totp_enable") }}</button></form>
   {% endif %}
+</section>
+
+<section id="viewers">
+  <h2>{{ t("view.title") }}</h2>
+  <p class="small muted">{{ t("view.hint") }}</p>
+  {% for v in viewers %}
+  <details class="fold">
+    <summary><strong>👁 {{ v.name }}</strong> <span class="muted small">{% for p in projects if p.id in v.projects %}{{ p.name }}{% if not loop.last %}, {% endif %}{% else %}{{ t("view.none") }}{% endfor %}</span></summary>
+    <form method="post" action="/settings/viewers/{{ v.id }}" enctype="multipart/form-data" class="stack narrow-form">
+      {{ project_ticks(v.projects) }}
+      <input type="password" name="password" placeholder="{{ t("view.new_pw") }}" minlength="8" autocomplete="new-password">
+      <div class="row between"><button class="primary">{{ t("common.save") }}</button>
+      <button class="danger" formaction="/settings/viewers/{{ v.id }}/delete" formnovalidate data-ask="{{ t("view.delete_ask") }} {{ v.name }}" onclick="return confirm(this.dataset.ask)">{{ t("view.delete") }}</button></div>
+    </form>
+  </details>
+  {% endfor %}
+  <details class="fold">
+    <summary><strong>＋ {{ t("view.add") }}</strong></summary>
+    <form method="post" action="/settings/viewers" enctype="multipart/form-data" class="stack narrow-form">
+      <input name="name" placeholder="{{ t("view.name") }}" required maxlength="60" autocomplete="off">
+      <input type="password" name="password" placeholder="{{ t("view.pw") }}" required minlength="8" autocomplete="new-password">
+      {{ project_ticks([]) }}
+      <button class="primary">{{ t("common.create") }}</button>
+    </form>
+  </details>
 </section>
 
 <section>

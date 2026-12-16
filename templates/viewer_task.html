@@ -1,0 +1,51 @@
+{% extends "viewer_base.html" %}
+{% import "macros.html" as m %}
+{% block title %}#{{ task.id }} {{ task.title }} · harnessr{% endblock %}
+{% block content %}
+<div class="crumbs small"><a href="/p/{{ project.slug }}">← {{ project.name }}</a></div>
+<div class="row between head">
+  <h1><span class="muted">#{{ task.id }}</span> {{ task.title }}</h1>
+  <div class="row">{{ m.prio(task.priority) }} {{ m.status(task.status) }}</div>
+</div>
+<p class="muted small">{{ t("task.created") }} {{ task.created_at|ago }}{% if task.completed_at %} · {{ t("task.completed") }} {{ task.completed_at|ago }}{% endif %}</p>
+
+<section class="md desc-box">
+  {% if task.description %}{{ task.description|markdown }}{% else %}<p class="muted">{{ t("task.no_description") }}</p>{% endif %}
+</section>
+
+{% if attachments %}
+<section id="images">
+  <h3>{{ t("task.images") }} <span class="muted small">{{ attachments|length }} · {{ attachments|map(attribute="size")|sum|filesize }}</span></h3>
+  <div class="gallery">{% for a in attachments %}{{ m.task_file(a, none, true) }}{% endfor %}</div>
+</section>
+{% endif %}
+
+{% if criteria %}
+<section>
+  <h3>{{ t("task.criteria") }} <span class="muted small">{{ done_criteria }}/{{ criteria|length }}</span></h3>
+  <ul class="criteria">{% for c in criteria %}
+    <li class="{% if c.done %}done{% endif %}">{% if c.done %}☑{% else %}☐{% endif %} <span>{{ c.text }}</span></li>{% endfor %}
+  </ul>
+</section>
+{% endif %}
+
+{% if deps %}
+<section>
+  <h3>{{ t("task.depends_on") }}</h3>
+  <ul class="deps">{% for d in deps %}<li><a href="/t/{{ d.id }}">#{{ d.id }} {{ d.title }}</a> {{ m.status(d.status) }}</li>{% endfor %}</ul>
+</section>
+{% endif %}
+
+<section>
+  <h3>{{ t("task.timeline") }}</h3>
+  <ol class="timeline">
+  {% for item in timeline %}{% set e = item.event %}
+    <li id="e{{ e.id }}" class="ev ev-{{ e.kind }}">
+      <div class="ev-head small">{{ m.author(e.author, true) }} <span class="kind">{{ e.kind|ev_label }}</span> <a class="muted" href="#e{{ e.id }}">{{ e.created_at|ago }}</a></div>
+      {% if e.body %}<div class="md">{{ e.body|markdown }}</div>{% endif %}
+      {% if item.files %}<div class="gallery">{% for a in item.files %}{{ m.task_file(a, none, true) }}{% endfor %}</div>{% endif %}
+    </li>
+  {% endfor %}
+  </ol>
+</section>
+{% endblock %}

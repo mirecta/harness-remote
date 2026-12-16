@@ -4,6 +4,7 @@ mod agent;
 mod rdp;
 mod storage;
 mod render;
+mod viewer;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -90,6 +91,9 @@ pub async fn serve(store: Store) -> anyhow::Result<()> {
         .route("/settings/password", post(change_password))
         .route("/settings/tokens", post(create_token))
         .route("/settings/tokens/{id}/revoke", post(revoke_token))
+        .route("/settings/viewers", post(viewer::create))
+        .route("/settings/viewers/{id}", post(viewer::update))
+        .route("/settings/viewers/{id}/delete", post(viewer::delete))
         .route("/api/changes", get(changes))
         .route("/api/tasks/{id}/move", post(api_move))
         .route("/api/tasks/{id}/delete", post(api_delete))
@@ -270,6 +274,10 @@ async fn require_auth(State(app): State<App>, req: Request, next: Next) -> Respo
         if app.store.session_valid(&tok).await.unwrap_or(false) {
             return next.run(req).await;
         }
+        // Read-only users never get to the routes of the owner.
+        if let Ok(Some(v)) = app.store.session_viewer(&tok).await {
+            return viewer::handle(app, v, req).await;
+        }
     }
     if req.uri().path().starts_with("/api/") || req.uri().path().starts_with("/files/") {
         if let Some(tok) = bearer(headers) {
@@ -303,6 +311,9 @@ async fn login_page(State(app): State<App>, Query(q): Query<LoginQuery>) -> R {
 
 #[derive(Deserialize)]
 struct LoginForm {
+    /// Empty = the owner, otherwise a read-only user.
+    #[serde(default)]
+    name: String,
     password: String,
     next: Option<String>,
 }
@@ -310,11 +321,14 @@ struct LoginForm {
 async fn login(State(app): State<App>, Form(f): Form<LoginForm>) -> R {
     // Constant-ish delay against brute force.
     tokio::time::sleep(std::time::Duration::from_millis(400)).await;
-    if !app.store.check_password(&f.password).await? {
+    let name = f.name.trim();
+    let viewer = if name.is_empty() { None } else { app.store.check_viewer(name, &f.password).await? };
+    if viewer.is_none() && (!name.is_empty() || !app.store.check_password(&f.password).await?) {
+        let error = t(if name.is_empty() { "login.wrong" } else { "login.wrong_viewer" });
         let has_password = app.store.setting("password_hash").await?.is_some();
-        return app.page("login.html", context! { next => f.next, has_password, error => t("login.wrong") });
+        return app.page("login.html", context! { next => f.next, has_password, name, error });
     }
-    let token = app.store.create_session().await?;
+    let token = app.store.create_session(viewer).await?;
     let next = f.next.filter(|n| n.starts_with('/') && !n.starts_with("//")).unwrap_or_else(|| "/".into());
     let secure = if app.store.cfg.base_url.starts_with("https://") { "; Secure" } else { "" };
     Ok((
@@ -436,27 +450,33 @@ struct BoardQuery {
     all_done: Option<String>,
 }
 
-async fn board(State(app): State<App>, Path(slug): Path<String>, Query(q): Query<BoardQuery>) -> R {
-    let s = &app.store;
-    let project = s.project(&slug).await?;
-    let tasks = s.tasks(Some(project.id), &[]).await?;
+/// Columns of a board (only the latest finished tasks unless `all_done`), number of finished tasks and of all not cancelled.
+fn board_columns(tasks: &[TaskListItem], all_done: bool) -> (Vec<serde_json::Value>, usize, usize) {
     let mut columns = Vec::new();
     for st in ["todo", "in_progress", "blocked", "review", "done"] {
         let mut items: Vec<&TaskListItem> = tasks.iter().filter(|t| t.status == st).collect();
         let total = items.len();
         if st == "done" {
             items.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
-            if q.all_done.is_none() {
+            if !all_done {
                 items.truncate(15);
             }
         }
         columns.push(json!({"status": st, "label": t(&format!("st.{st}")), "tasks": items, "total": total}));
     }
+    let done = tasks.iter().filter(|t| t.status == "done").count();
+    let counted = tasks.iter().filter(|t| t.status != "cancelled").count();
+    (columns, done, counted)
+}
+
+async fn board(State(app): State<App>, Path(slug): Path<String>, Query(q): Query<BoardQuery>) -> R {
+    let s = &app.store;
+    let project = s.project(&slug).await?;
+    let tasks = s.tasks(Some(project.id), &[]).await?;
+    let (columns, done, counted) = board_columns(&tasks, q.all_done.is_some());
     let cancelled = tasks.iter().filter(|t| t.status == "cancelled").count();
     let handoffs = s.handoffs(project.id, 1).await?;
     let open: Vec<&TaskListItem> = tasks.iter().filter(|t| t.status != "done" && t.status != "cancelled").collect();
-    let done = tasks.iter().filter(|t| t.status == "done").count();
-    let counted = tasks.len() - cancelled;
     let sessions = s.agent_sessions(Some(project.id), None, 8).await?;
     let start = agent::start_form_ctx(&app, &project.slug, None).await?;
     let machines = machines_ctx(&app, &project).await?;
@@ -966,13 +986,15 @@ async fn settings(State(app): State<App>) -> R {
 /// Settings page; `totp_error` is shown next to the second-factor form.
 pub(crate) async fn settings_render(app: &App, new_token: &str, totp_error: Option<String>) -> R {
     let tokens = app.store.api_tokens().await?;
+    let viewers = app.store.viewers().await?;
+    let projects = app.store.projects(true).await?;
     let cfg = &app.store.cfg;
     let totp_on = app.store.totp_enabled().await?;
     let pending = if totp_on { None } else { app.store.totp_pending().await? };
     let (totp_secret, totp_qr) = pending.map(|(s, _, q)| (s, q)).unwrap_or_default();
     app.page(
         "settings.html",
-        context! { tokens, ssh => cfg.ssh_command, base_url => cfg.base_url, new_token,
+        context! { tokens, viewers, projects, ssh => cfg.ssh_command, base_url => cfg.base_url, new_token,
                    ntfy => cfg.notify.ntfy_url.is_some(), telegram => cfg.notify.telegram_bot_token.is_some(),
                    totp_on, totp_secret, totp_qr, totp_error },
     )

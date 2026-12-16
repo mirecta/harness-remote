@@ -1,0 +1,19 @@
+{% extends "viewer_base.html" %}
+{% block content %}
+<h1>{{ t("dash.projects") }}</h1>
+<div class="projects">
+{% for p in projects %}
+  <a class="project{% if p.archived %} archived{% endif %}" href="/p/{{ p.slug }}">
+    <strong>{{ p.name }}</strong>
+    <div class="bar"><span style="width: {% if p.total > 0 %}{{ (100 * p.done / p.total)|int }}{% else %}0{% endif %}%"></span></div>
+    <div class="card-meta">
+      <span>{{ p.done }}/{{ p.total }} {{ t("common.done_of") }}</span>
+      {% if p.in_progress %}<span class="st-in_progress-t" title="{{ "in_progress"|status_label }}">▶ {{ p.in_progress }}</span>{% endif %}
+      {% if p.todo %}<span class="muted" title="{{ "todo"|status_label }}">○ {{ p.todo }}</span>{% endif %}
+    </div>
+  </a>
+{% else %}
+  <p class="empty">{{ t("view.no_projects") }}</p>
+{% endfor %}
+</div>
+{% endblock %}

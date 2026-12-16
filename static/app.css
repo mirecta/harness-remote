@@ -742,3 +742,8 @@ header.top .bell { order: 1; } header.top .after-bell { order: 2; }
 .dl-link { align-self: flex-start; font-weight: 600; }
 .lightbox .lb-dl { color: #fff; font-weight: 600; white-space: nowrap; }
 @media (hover: none) { .att-dl { opacity: 1; right: 2.7rem; } .att-dl, .att-del { padding: .3rem .65rem; font-size: .9rem; } .dl-link { padding: .3rem 0; } .lightbox .lb-dl, .lightbox .lb-orig { padding: .5rem; } }
+
+/* pages of read-only users */
+header.top .viewer-nav { gap: .7rem; }
+.viewer-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 12rem; }
+@media (max-width: 480px) { header.top .viewer-nav { gap: .35rem; } .viewer-name { display: none; } }

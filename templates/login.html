@@ -11,7 +11,8 @@
   {% else %}
   <form method="post" action="/login" class="stack">
     <input type="hidden" name="next" value="{{ next }}">
-    <input type="password" name="password" placeholder="{{ t("login.password") }}" autofocus required>
+    <input name="name" value="{{ name }}" placeholder="{{ t("login.name") }}" autocomplete="username" autocapitalize="none">
+    <input type="password" name="password" placeholder="{{ t("login.password") }}" autocomplete="current-password" autofocus required>
     {% if error %}<p class="error small">{{ error }}</p>{% endif %}
     <button class="primary" style="justify-content:center">{{ t("login.submit") }}</button>
   </form>

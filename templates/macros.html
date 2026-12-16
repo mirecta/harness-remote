@@ -1,5 +1,6 @@
-{% macro author(a) -%}
-{%- if a == "human" -%}<span class="who human"><span class="avatar human">👤</span>{{ t("common.you") }}</span>
+{# `viewer`: shown to a read-only user, for whom "human" is the owner #}
+{% macro author(a, viewer=false) -%}
+{%- if a == "human" -%}<span class="who human"><span class="avatar human">👤</span>{% if viewer %}{{ t("view.owner") }}{% else %}{{ t("common.you") }}{% endif %}</span>
 {%- elif a == "system" -%}<span class="who system"><span class="avatar system">⚙</span>{{ t("common.system") }}</span>
 {%- else -%}<span class="who agent" title="agent {{ a }}"><span class="avatar" style="--h: {{ a|hue }}">{{ a|initials }}</span>{{ a }}</span>{%- endif -%}
 {%- endmacro %}
@@ -8,14 +9,14 @@
 
 {% macro prio(p) -%}{% if p < 2 %}<span class="prio p{{ p }}">{{ p|prio }}</span>{% elif p == 3 %}<span class="prio p3">{{ p|prio }}</span>{% endif %}{%- endmacro %}
 
-{% macro card(t_, show_project=false, pos=none) -%}
-<a class="card prio-{{ t_.priority }}" href="/t/{{ t_.id }}" draggable="{{ "false" if show_project else "true" }}" data-id="{{ t_.id }}">
+{% macro card(t_, show_project=false, pos=none, viewer=false) -%}
+<a class="card prio-{{ t_.priority }}" href="/t/{{ t_.id }}" draggable="{{ "false" if show_project or viewer else "true" }}" data-id="{{ t_.id }}">
   <div class="card-top">
     {% if pos %}<span class="pos">{{ pos }}.</span>{% endif %}
     <span class="num">#{{ t_.id }}</span>
     {% if show_project %}<span class="proj">{{ t_.project_slug }}</span>{% endif %}
     {{ prio(t_.priority) }}
-    {% if t_.status == "done" and not show_project %}<button type="button" class="card-del" title="{{ t("task.delete") }}" aria-label="{{ t("task.delete") }}" data-confirm="{{ t("task.delete_confirm") }}
+    {% if t_.status == "done" and not show_project and not viewer %}<button type="button" class="card-del" title="{{ t("task.delete") }}" aria-label="{{ t("task.delete") }}" data-confirm="{{ t("task.delete_confirm") }}
 
 #{{ t_.id }} {{ t_.title }}">✕</button>{% endif %}
   </div>
@@ -24,7 +25,7 @@
   <div class="bar"><span style="width: {{ (100 * t_.criteria_done / t_.criteria_total)|int }}%"></span></div>
   {% endif %}
   <div class="card-meta">
-    {% if t_.assignee %}{{ author(t_.assignee) }}{% endif %}
+    {% if t_.assignee %}{{ author(t_.assignee, viewer) }}{% endif %}
     {% if t_.criteria_total > 0 %}<span title="{{ t("card.criteria") }}">☑ {{ t_.criteria_done }}/{{ t_.criteria_total }}</span>{% endif %}
     {% if t_.attachments > 0 %}<span title="{{ t("card.attachments") }}">🖼 {{ t_.attachments }}</span>{% endif %}
     {% if t_.open_questions > 0 %}<span class="warn" title="{{ t("card.questions") }}">❓ {{ t_.open_questions }}</span>{% endif %}
@@ -55,10 +56,10 @@
 {%- endmacro %}
 
 {# A file of a task with its delete button; `event` = timeline entry to come back to #}
-{% macro task_file(a, event=none) -%}
+{% macro task_file(a, event=none, viewer=false) -%}
 <div class="att">{{ thumb(a) }}
   {% if not (a.mime is startingwith("video/") or a.mime is startingwith("audio/")) %}<a class="att-dl" href="/files/{{ a.id }}?dl=1" download="{{ a.filename }}" title="{{ t("ws.download") }} {{ a.filename }}" aria-label="{{ t("ws.download") }} {{ a.filename }}">⬇</a>{% endif %}
-  <form method="post" action="/t/{{ a.task_id }}/files/{{ a.id }}/delete{% if event %}?event={{ event }}{% endif %}" onsubmit="return confirm(this.dataset.ask)" data-ask="{{ t("task.delete_file") }} {{ a.filename }} ({{ a.size|filesize }})"><button class="att-del" title="{{ t("task.delete_file") }} {{ a.size|filesize }}">✕</button></form>
+  {% if not viewer %}<form method="post" action="/t/{{ a.task_id }}/files/{{ a.id }}/delete{% if event %}?event={{ event }}{% endif %}" onsubmit="return confirm(this.dataset.ask)" data-ask="{{ t("task.delete_file") }} {{ a.filename }} ({{ a.size|filesize }})"><button class="att-del" title="{{ t("task.delete_file") }} {{ a.size|filesize }}">✕</button></form>{% endif %}
 </div>
 {%- endmacro %}
 

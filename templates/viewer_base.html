@@ -1,0 +1,9 @@
+{% extends "base.html" %}
+{% block nav %}
+  <nav class="viewer-nav">
+    {% if viewer %}<span class="muted small viewer-name">👁 {{ viewer }}</span>{% endif %}
+    <span class="langs">{% for code, label in langs %}<a href="/lang/{{ code }}" class="{% if code == lang() %}on{% endif %}">{{ label }}</a>{% endfor %}</span>
+    <button class="icon-btn" data-theme-toggle title="Theme"></button>
+    <form method="post" action="/logout" class="inline"><button class="link">{{ t("nav.logout") }}</button></form>
+  </nav>
+{% endblock %}

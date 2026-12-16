@@ -1,0 +1,19 @@
+{% extends "viewer_base.html" %}
+{% import "macros.html" as m %}
+{% block title %}{{ project.name }} · harnessr{% endblock %}
+{% block main_class %}wide{% endblock %}
+{% block content %}
+<div class="crumbs small"><a href="/">← {{ t("dash.projects") }}</a></div>
+<h1>{{ project.name }} <span class="muted small">{{ done }}/{{ counted }} {{ t("common.done_of") }}</span></h1>
+<div class="board">
+{% for col in columns %}
+  <div class="col col-{{ col.status }}">
+    <h3>{{ col.label }} <span class="count">{{ col.total }}</span></h3>
+    <div class="col-cards">
+    {% for x in col.tasks %}{{ m.card(x, false, loop.index if col.status == "todo" else none, true) }}{% endfor %}
+    </div>
+    {% if col.status == "done" and col.total > col.tasks|length %}<a class="small" href="?all_done=1">{{ t("board.show_all", n=col.total) }}</a>{% endif %}
+  </div>
+{% endfor %}
+</div>
+{% endblock %}
