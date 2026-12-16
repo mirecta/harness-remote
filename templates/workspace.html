@@ -81,8 +81,8 @@
         <button class="tab" data-tab="changes">{{ t("ws.changes") }} <span class="count" id="changes-count"></span></button>
         <button class="tab" data-tab="history">{{ t("ws.history") }}</button>
         <span class="grow"></span>
-        {% if roots and roots|length > 1 %}
-        <select id="ws-root" title="{{ t("ws.root") }}">
+        {% if roots %}
+        <select id="ws-root" title="{{ t("ws.root") }}" {% if roots|length < 2 %}hidden{% endif %}>
           {% for r in roots %}<option value="{{ r.value }}" {% if r.value == root %}selected{% endif %}>{{ r.label }}</option>{% endfor %}
         </select>
         {% endif %}

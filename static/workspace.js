@@ -6,7 +6,7 @@
   const W = ws.dataset.worker, P = ws.dataset.project, SID = ws.dataset.session;
   let TASK = ws.dataset.task;
   let ROOT = ws.dataset.root;
-  const OWN_ROOT = ROOT;
+  let OWN_ROOT = ROOT;
   const $ = (s, r = document) => r.querySelector(s);
 
   // ------------------------------------------------------------- helpers
@@ -120,12 +120,36 @@
   let FILES = [], IGNORED = new Set(), STATUS = {}, openPath = null;
   const treeEl = $("#tree"), filterEl = $("#tree-filter");
 
+  // Loaded at least once. Until then every sign of life of the agent tries again (it may still be starting).
+  let treeOk = false, treeBusy = false;
+  function firstTree() {
+    if (treeOk || treeBusy) return;
+    treeBusy = true;
+    loadTree().finally(() => (treeBusy = false));
+    loadStatus();
+  }
+  // The folder of a session is known only once its agent is up, and goes by another name when the session has ended:
+  // take the current one and the list of folders from a fresh copy of the page.
+  async function syncRoots() {
+    try {
+      const doc = new DOMParser().parseFromString(await (await fetch(location.pathname, { cache: "no-store" })).text(), "text/html");
+      const root = doc.querySelector("[data-ws]").dataset.root, sel = doc.querySelector("#ws-root"), own = ROOT === OWN_ROOT;
+      const moved = own && root !== ROOT;
+      OWN_ROOT = root;
+      if (own) ROOT = root;
+      const cur = $("#ws-root");
+      if (cur && sel) { cur.replaceChildren(...sel.children); cur.value = ROOT; cur.hidden = cur.options.length < 2; }
+      if (moved) { loadTree(); loadStatus(); }
+    } catch (_) {}
+  }
+
   async function loadTree() {
     if (!W) return;
     try {
       const v = await getJSON(api("tree", { root: ROOT }));
       IGNORED = new Set(v.ignored || []);
       FILES = [...(v.files || []), ...IGNORED];
+      treeOk = true;
       renderTree();
       // #tab or #path/to/file in the URL (shareable links)
       const hash = decodeURIComponent(location.hash.slice(1));
@@ -762,7 +786,9 @@
           if (ev.config_value && cfgEls.has(ev.config_value.id)) cfgEls.get(ev.config_value.id).value = ev.config_value.value;
           if (ev.mode && modeEl) modeEl.value = ev.mode;
           if (ev.model && modelEl) modelEl.value = ev.model;
-          if (ev.status === "idle" && !treeLoaded) { treeLoaded = true; loadTree(); loadStatus(); }
+          if (ev.status === "idle" || ev.status === "running") firstTree();
+          if (ev.cwd && bornHere) { bornHere = false; syncRoots(); }
+          if ((ev.status === "ended" || ev.status === "error") && OWN_ROOT.startsWith("session:")) syncRoots();
           if (ev.error) add(errBox(ev.error));
           break;
         case "task": {
@@ -785,7 +811,9 @@
       }
     }
 
-    let treeLoaded = false;
+    // The page was opened while the agent was still starting.
+    let bornHere = !!statusEl && statusEl.dataset.status === "starting";
+    if (bornHere) treeEl.replaceChildren(h("p", { class: "muted small" }, T("ws.status.starting") + "…"));
     if (statusEl) setStatus(statusEl.dataset.status);
     const es = new EventSource(`/api/sessions/${SID}/events`);
     es.onmessage = (m) => {
@@ -822,7 +850,7 @@
     const live = () => curStatus !== "ended" && curStatus !== "error"; // ended: the choice applies to the new session
     modelEl && modelEl.addEventListener("change", () => live() && postJSON(`/api/sessions/${SID}/model`, { model: modelEl.value }).catch((e) => add(errBox(e.message))));
     modeEl && modeEl.addEventListener("change", () => live() && postJSON(`/api/sessions/${SID}/mode`, { mode: modeEl.value }).catch((e) => add(errBox(e.message))));
-    setTimeout(() => { if (!treeLoaded) { treeLoaded = true; loadTree(); loadStatus(); } }, 2500);
+    setTimeout(() => { if (curStatus !== "starting") firstTree(); }, 2500);
   }
 
   if (!SID) { loadTree(); loadStatus(); }
