@@ -70,6 +70,10 @@ pub struct TaskPatch {
     pub remove_depends_on: Vec<i64>,
 }
 
+/// Ended sessions `s` that worked on task ?1 and nothing else.
+const ONLY_ON_TASK: &str = "s.status IN ('ended','error') AND s.task_id = ?1
+    AND NOT EXISTS (SELECT 1 FROM session_tasks o WHERE o.session_id = s.id AND o.task_id != ?1)";
+
 /// Lease (minutes) a task gets when the human answers the agent's question.
 const ANSWER_LEASE_MINUTES: i64 = 8 * 60;
 
@@ -882,13 +886,93 @@ impl Store {
         let task = self.task(id).await?;
         let paths: Vec<String> =
             sqlx::query_scalar("SELECT path FROM attachments WHERE task_id = ?").bind(id).fetch_all(&self.pool).await?;
+        // Chats of agents that worked on nothing else go with it.
+        sqlx::query(&format!("DELETE FROM agent_sessions WHERE id IN (SELECT s.id FROM agent_sessions s WHERE {ONLY_ON_TASK})")).bind(id).execute(&self.pool).await?;
         sqlx::query("DELETE FROM tasks WHERE id = ?").bind(id).execute(&self.pool).await?;
         for p in paths {
             let _ = tokio::fs::remove_file(self.cfg.files_dir().join(&p)).await;
         }
+        let _ = tokio::fs::remove_dir(self.cfg.files_dir().join(id.to_string())).await; // only when empty
         self.event(Some(task.project_id), None, "comment", author, &format!("🗑 #{} {}", task.id, task.title), json!({"deleted_task": id}))
             .await?;
         Ok(task)
+    }
+
+    /// Done and cancelled tasks with the space they take on the server, biggest first.
+    pub async fn finished_tasks(&self) -> Result<Vec<FinishedTask>> {
+        Ok(sqlx::query_as(&format!(
+            "WITH chat AS (SELECT session_id, SUM(OCTET_LENGTH(data)) AS n FROM session_events GROUP BY session_id)
+             SELECT t.id, p.slug AS project, t.title, t.status, COALESCE(t.completed_at, t.updated_at) AS finished_at,
+               (SELECT COUNT(*) FROM attachments a WHERE a.task_id = t.id) AS files,
+               (SELECT COALESCE(SUM(a.size), 0) FROM attachments a WHERE a.task_id = t.id) AS file_bytes,
+               (SELECT COALESCE(SUM(c.n), 0) FROM agent_sessions s JOIN chat c ON c.session_id = s.id WHERE {}) AS chat_bytes
+             FROM tasks t JOIN projects p ON p.id = t.project_id WHERE t.status IN ('done','cancelled')
+             ORDER BY file_bytes + chat_bytes DESC, t.id",
+            ONLY_ON_TASK.replace("?1", "t.id")
+        ))
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    /// Finished, and no agent is on it (merging it, say).
+    async fn is_finished(&self, id: i64) -> Result<bool> {
+        Ok(sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM tasks WHERE id = ?1 AND status IN ('done','cancelled'))
+               AND NOT EXISTS (SELECT 1 FROM agent_sessions WHERE task_id = ?1 AND status NOT IN ('ended','error'))",
+        )
+        .bind(id)
+        .fetch_one(&self.pool)
+        .await?)
+    }
+
+    /// Bulk delete: false = skipped (reopened meanwhile, or an agent is on it).
+    pub async fn delete_finished_task(&self, id: i64, author: &str) -> Result<bool> {
+        if !self.is_finished(id).await? {
+            return Ok(false);
+        }
+        self.delete_task(id, author).await?;
+        Ok(true)
+    }
+
+    /// Deletes all files of a finished task; its texts stay.
+    pub async fn delete_task_files(&self, id: i64, author: &str) -> Result<bool> {
+        if !self.is_finished(id).await? {
+            return Ok(false);
+        }
+        let gone: Vec<(String, i64)> = sqlx::query_as("DELETE FROM attachments WHERE task_id = ? RETURNING path, size").bind(id).fetch_all(&self.pool).await?;
+        if gone.is_empty() {
+            return Ok(true);
+        }
+        for (p, _) in &gone {
+            let _ = tokio::fs::remove_file(self.cfg.files_dir().join(p)).await;
+        }
+        let task = self.task(id).await?;
+        let mb = gone.iter().map(|(_, n)| n).sum::<i64>() as f64 / 1024.0 / 1024.0;
+        self.event(Some(task.project_id), Some(id), "comment", author, &format!("🗑 {}× 📎 · {mb:.1} MB", gone.len()), json!({"deleted_files": gone.len()})).await?;
+        Ok(true)
+    }
+
+    /// Tasks agents worked on in a worktree (and the one it was made for), and whether an agent is there now.
+    pub async fn worktree_tasks(&self, worker: &str, path: &str, task: Option<i64>) -> Result<(Vec<Task>, bool)> {
+        let tasks = sqlx::query_as(
+            "SELECT * FROM tasks WHERE id = ?3 OR id IN
+               (SELECT st.task_id FROM session_tasks st JOIN agent_sessions s ON s.id = st.session_id WHERE s.worker = ?1 AND s.cwd = ?2) ORDER BY id",
+        )
+        .bind(worker)
+        .bind(path)
+        .bind(task)
+        .fetch_all(&self.pool)
+        .await?;
+        // A starting session has no folder yet: count it by its task.
+        let live: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM agent_sessions WHERE worker = ?1 AND status NOT IN ('ended','error') AND (cwd = ?2 OR (cwd = '' AND task_id = ?3)))",
+        )
+        .bind(worker)
+        .bind(path)
+        .bind(task)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok((tasks, live))
     }
 
     pub async fn read_attachment(&self, a: &Attachment) -> Result<Vec<u8>> {

@@ -633,3 +633,17 @@ body.lb-on { overflow: hidden; }
 .inbox-del:hover { background: var(--c-bad); color: #fff; }
 .inbox-state.ok { color: var(--c-ok, #2a8); }
 .merge-done { margin: .6rem 0; }
+
+/* storage page */
+.stor-scroll { overflow-x: auto; }
+table.stor { width: 100%; border-collapse: collapse; font-size: .9rem; }
+.stor th { text-align: left; font-size: .76rem; color: var(--muted); font-weight: 600; }
+.stor th, .stor td { padding: .5rem .6rem; border-bottom: 1px solid var(--line); vertical-align: top; }
+.stor .num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.stor code { overflow-wrap: anywhere; }
+.stor .acts { text-align: right; } .stor .acts button { margin: 0 0 .3rem .3rem; }
+.stor-filter { margin: .6rem 0; }
+.stor-bar { position: sticky; bottom: 0; padding: .7rem .2rem; background: var(--bg); border-top: 1px solid var(--line); }
+.stor-bar .grow { flex: 1; }
+.stor-auto { margin: .4rem 0 1rem; }
+.stor-machine { margin-top: 1.2rem; }

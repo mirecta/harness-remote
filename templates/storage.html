@@ -1,0 +1,51 @@
+{% extends "base.html" %}
+{% block title %}{{ t("nav.storage") }} · harnessr{% endblock %}
+{% block content %}
+<div class="page-head" data-no-reload><h1>{{ t("nav.storage") }}</h1></div>
+{% if skipped %}<p class="qbox">{{ t("stor.skipped", n=skipped) }}</p>{% endif %}
+
+<section>
+  <h2>{{ t("stor.tasks") }}</h2>
+  <p class="small muted">{{ t("stor.tasks_hint") }}</p>
+  <form method="get" action="/storage" class="row stor-filter">
+    <select name="project" onchange="this.form.submit()"><option value="">{{ t("stor.all_projects") }}</option>{% for p in projects %}<option {% if p == project %}selected{% endif %}>{{ p }}</option>{% endfor %}</select>
+    <select name="days" onchange="this.form.submit()">{% for d in [0, 7, 30, 90] %}<option value="{{ d }}" {% if d == days %}selected{% endif %}>{% if d %}{{ t("stor.older", n=d) }}{% else %}{{ t("stor.any_age") }}{% endif %}</option>{% endfor %}</select>
+    <span class="small muted">{{ tasks|length }} · {{ t("stor.files") }} {{ files|filesize }} · {{ t("stor.chats") }} {{ chats|filesize }}</span>
+  </form>
+  {% if tasks %}
+  <form method="post" action="/storage/tasks" id="stor-tasks">
+    <input type="hidden" name="project" value="{{ project }}"><input type="hidden" name="days" value="{{ days }}">
+    <div class="stor-scroll"><table class="stor">
+      <thead><tr><th><input type="checkbox" data-all aria-label="{{ t("stor.all") }}"></th><th>Task</th><th>{{ t("stor.finished") }}</th><th class="num">{{ t("stor.files") }}</th><th class="num">{{ t("stor.chats") }}</th></tr></thead>
+      <tbody>{% for x in tasks %}
+        <tr><td><input type="checkbox" name="id" value="{{ x.id }}" data-size="{{ x.file_bytes }}" data-chat="{{ x.chat_bytes }}" aria-label="#{{ x.id }}"></td>
+          <td><a href="/t/{{ x.id }}">#{{ x.id }} {{ x.title }}</a>{% if x.status == "cancelled" %} <span class="badge st-cancelled">{{ t("st.cancelled") }}</span>{% endif %}<div class="small muted">{{ x.project }}</div></td>
+          <td class="small muted">{{ x.finished_at|ago }}</td>
+          <td class="num">{% if x.files %}{{ x.file_bytes|filesize }}<div class="small muted">{{ x.files }}×</div>{% else %}–{% endif %}</td>
+          <td class="num">{% if x.chat_bytes %}{{ x.chat_bytes|filesize }}{% else %}–{% endif %}</td></tr>
+      {% endfor %}</tbody>
+    </table></div>
+    <div class="row stor-bar">
+      <span class="small grow" data-picked data-none="{{ t("stor.none") }}" data-label="{{ t("stor.picked") }}"></span>
+      <button name="action" value="files" data-confirm="{{ t("stor.files_confirm") }}" disabled>{{ t("stor.delete_files") }}</button>
+      <button name="action" value="tasks" class="danger" data-confirm="{{ t("stor.delete_confirm") }}" disabled>{{ t("stor.delete_tasks") }}</button>
+    </div>
+  </form>
+  {% else %}<p class="muted">{{ t("stor.no_tasks") }}</p>{% endif %}
+</section>
+
+<section id="machines" data-fail="{{ t("stor.fail") }}" data-remove="{{ t("stor.remove") }}" data-clean="{{ t("stor.clean") }}" data-remove-ask="{{ t("stor.remove_ask") }}"
+  data-lose="{{ t("stor.lose") }}" data-clean-ask="{{ t("stor.clean_ask") }}" data-freed="{{ t("stor.freed") }}" data-ready="{{ t("stor.ready") }}" data-empty="{{ t("stor.empty") }}"
+  data-main="{{ t("stor.main") }}" data-other="{{ t("stor.other") }}" data-working="{{ t("stor.working") }}" data-build="{{ t("stor.build") }}">
+  <h2>{{ t("stor.machines") }}</h2>
+  <form method="post" action="/storage/auto" class="stor-auto">
+    <label class="check"><input type="checkbox" name="on" {% if auto %}checked{% endif %} onchange="this.form.submit()"> <strong>{{ t("stor.auto") }}</strong></label>
+    <p class="small muted">{{ t("stor.auto_hint") }}</p>
+  </form>
+  {% for w in machines %}
+  <div class="stor-machine"><h3>{{ w.name }}</h3>
+    {% if w.online %}<div data-machine="{{ w.name }}"><p class="small muted">{{ t("stor.measuring") }}</p></div>{% else %}<p class="small muted">{{ t("w.offline") }}</p>{% endif %}
+  </div>
+  {% endfor %}
+</section>
+{% endblock %}

@@ -2,6 +2,9 @@
 //! Keeps a link to the server over SSH and serves requests: agent sessions (ACP),
 //! file browsing and git operations.
 
+#[path = "worktrees.rs"]
+mod worktrees;
+
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -270,6 +273,10 @@ struct State {
     sessions: Mutex<HashMap<String, Arc<Session>>>,
     /// Sessions stopped while still starting: dropped as soon as their agent is up.
     stopped: Mutex<std::collections::HashSet<String>>,
+    /// Folders of sessions whose agent is not up yet.
+    starting: Mutex<HashMap<String, PathBuf>>,
+    /// Held while a worktree is made or removed.
+    tree_lock: tokio::sync::Mutex<()>,
 }
 
 pub async fn run(args: WorkerArgs) -> Result<()> {
@@ -290,7 +297,7 @@ pub async fn run(args: WorkerArgs) -> Result<()> {
         eprintln!("  no projects yet — run `harnessr init` in a project folder");
     }
     let projects = Mutex::new(cfg.projects.clone());
-    let state = Arc::new(State { cfg, projects, out: out_tx, sessions: Mutex::new(HashMap::new()), stopped: Mutex::new(Default::default()) });
+    let state = Arc::new(State { cfg, projects, out: out_tx, sessions: Mutex::new(HashMap::new()), stopped: Mutex::new(Default::default()), starting: Mutex::new(HashMap::new()), tree_lock: tokio::sync::Mutex::new(()) });
     let out_rx = Arc::new(tokio::sync::Mutex::new(out_rx));
     tokio::spawn(watch_projects(state.clone(), path.clone()));
     tokio::spawn(serve_inbox(state.clone(), inbox_sock));
@@ -656,6 +663,9 @@ async fn handle(st: &Arc<State>, method: &str, p: &Value) -> Result<Value> {
             }
             Ok(v)
         }
+        "wt.list" => worktrees::list(st, p).await,
+        "wt.remove" => worktrees::remove(st, p).await,
+        "wt.clean" => worktrees::clean(st, p).await,
         "git.fetch" => {
             let root = root(st, p)?;
             let out = git(&root, &["fetch", "--prune"]).await?;
@@ -1032,6 +1042,7 @@ async fn session_start(st: &Arc<State>, p: &Value) -> Result<Value> {
     });
 
     let res = start_inner(st, &sid, &slug, &proj, p, ev_tx.clone()).await;
+    st.starting.lock().unwrap().remove(&sid);
     if let Err(e) = &res {
         let _ = ev_tx.send(json!({"kind": "status", "status": "error", "error": format!("{e:#}")}));
     }
@@ -1044,6 +1055,7 @@ fn chunk_event(kind: &str, text: &str) -> Value {
 
 async fn start_inner(st: &Arc<State>, sid: &str, slug: &str, proj: &Project, p: &Value, events: mpsc::UnboundedSender<Value>) -> Result<Value> {
     let _ = events.send(json!({"kind": "status", "status": "starting"}));
+    let guard = st.tree_lock.lock().await;
     let cwd = match (p["worktree"].as_bool().unwrap_or(false), p["task_id"].as_i64()) {
         (true, Some(task)) => {
             let dir = st.cfg.worktrees.join(slug).join(format!("task-{task}"));
@@ -1062,6 +1074,8 @@ async fn start_inner(st: &Arc<State>, sid: &str, slug: &str, proj: &Project, p: 
         }
         _ => proj.path.clone(),
     };
+    st.starting.lock().unwrap().insert(sid.to_string(), cwd.clone());
+    drop(guard);
     let branch = git(&cwd, &["rev-parse", "--abbrev-ref", "HEAD"]).await.map(|b| b.trim().to_string()).unwrap_or_default();
 
     // Looked up for every session: Zed and Claude Code update themselves while the worker runs.

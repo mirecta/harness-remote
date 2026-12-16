@@ -20,7 +20,7 @@ pub fn environment(cfg: &Config) -> Environment<'static> {
         "memory.html",
         "memory_edit.html",
         "activity.html",
-        "settings.html",
+        "settings.html", "storage.html",
         "desktops.html",
         "desktop.html",
         "mfa.html",
@@ -97,7 +97,8 @@ fn filesize(n: i64) -> String {
     match n {
         n if n < 1024 => format!("{n} B"),
         n if n < 1024 * 1024 => format!("{:.0} kB", n as f64 / 1024.0),
-        n => format!("{:.1} MB", n as f64 / 1024.0 / 1024.0),
+        n if n < 1024 * 1024 * 1024 => format!("{:.1} MB", n as f64 / 1024.0 / 1024.0),
+        n => format!("{:.1} GB", n as f64 / 1024.0 / 1024.0 / 1024.0),
     }
 }
 

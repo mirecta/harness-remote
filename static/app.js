@@ -82,7 +82,7 @@ document.querySelectorAll("form").forEach((f) =>
 
 // Live refresh: reload when something changed and the user is not typing.
 (async () => {
-  if (location.pathname === "/login" || document.querySelector("[data-ws]")) return;
+  if (location.pathname === "/login" || document.querySelector("[data-ws], [data-no-reload]")) return;
   let last = null;
   // Watch only what this page shows: a task, a project board, or everything (overview, activity).
   const m = location.pathname.match(/^\/(t|p)\/([^/]+)\/?$/);
@@ -293,4 +293,84 @@ document.querySelectorAll("form.machine-add").forEach((form) => {
     else return;
     e.preventDefault();
   });
+})();
+
+// Storage page: ticking finished tasks, worktrees and builds of the machines.
+(() => {
+  const size = (n) => n < 1048576 ? Math.round(n / 1024) + " kB" : n < 1073741824 ? (n / 1048576).toFixed(1) + " MB" : (n / 1073741824).toFixed(1) + " GB";
+  const form = document.getElementById("stor-tasks");
+  if (form) {
+    const boxes = [...form.querySelectorAll("input[name=id]")], all = form.querySelector("[data-all]"), info = form.querySelector("[data-picked]");
+    const update = () => {
+      const on = boxes.filter((b) => b.checked), sum = (k) => on.reduce((n, b) => n + Number(b.dataset[k]), 0);
+      info.textContent = on.length ? `${info.dataset.label}: ${on.length} · ${size(sum("size") + sum("chat"))}` : info.dataset.none;
+      form.querySelectorAll("button[name=action]").forEach((b) => (b.disabled = !on.length));
+      all.checked = on.length === boxes.length;
+      all.indeterminate = on.length > 0 && !all.checked;
+    };
+    all.addEventListener("change", () => { boxes.forEach((b) => (b.checked = all.checked)); update(); });
+    form.addEventListener("change", update);
+    form.querySelectorAll("button[name=action]").forEach((b) => b.addEventListener("click", (e) => {
+      if (!confirm(`${b.dataset.confirm}\n\n${info.textContent}`)) e.preventDefault();
+    }));
+    update();
+  }
+
+  const sec = document.getElementById("machines");
+  if (!sec) return;
+  const T = sec.dataset;
+  const el = (tag, cls, text) => { const x = document.createElement(tag); if (cls) x.className = cls; if (text != null) x.textContent = text; return x; };
+  const load = async (box) => {
+    const url = `/api/storage/${encodeURIComponent(box.dataset.machine)}`;
+    let items;
+    try {
+      const r = await fetch(url, { cache: "no-store" });
+      if (!r.ok) throw new Error(await r.text());
+      items = (await r.json()).items;
+    } catch (e) { box.replaceChildren(el("p", "small error", `${T.fail}: ${e.message}`)); return; }
+    if (!items.length) { box.replaceChildren(el("p", "small muted", T.empty)); return; }
+    const total = (i) => (i.kind === "worktree" ? i.size : i.build_size);
+    items.sort((a, b) => (b.kind === "worktree") - (a.kind === "worktree") || total(b) - total(a));
+    const table = el("table", "stor"), body = el("tbody");
+    for (const i of items) {
+      const tr = el("tr"), what = el("td"), num = el("td", "num", size(total(i))), acts = el("td", "acts");
+      const head = el("div");
+      if (i.kind !== "worktree") head.append(`${T.build}: ${i.builds.join(", ")} `, el("span", "small muted", i.kind === "main" ? `${T.main} ${i.project}` : T.other));
+      else if (i.tasks.length) i.tasks.forEach((x, n) => { if (n) head.append(", "); const a = el("a", "", `#${x.id} ${x.title}`); a.href = `/t/${x.id}`; head.append(a); });
+      else head.append(i.branch || i.project);
+      what.append(head, el("code", "small muted", i.path));
+      if (i.kind === "worktree") {
+        what.append(el("div", "small " + (i.keep.length ? "muted" : ""), i.keep.length ? i.keep.join(" · ") : "✓ " + T.ready));
+        if (i.build_size) num.append(el("div", "small muted", `${T.build} ${size(i.build_size)}`));
+      }
+      const act = (label, op, cls, ask, force) => {
+        const b = el("button", cls, label); b.type = "button"; b.disabled = !!(i.busy ?? i.in_use);
+        if (b.disabled && i.in_use) b.title = i.in_use;
+        b.onclick = async () => {
+          if (!confirm(ask)) return;
+          acts.querySelectorAll("button").forEach((x) => (x.disabled = true));
+          const note = el("div", "small muted", T.working); acts.append(note);
+          try {
+            const r = await fetch(`${url}/${op}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ path: i.path, force }) });
+            if (!r.ok) throw new Error(await r.text());
+            acts.replaceChildren(el("span", "small", `✓ ${T.freed} ${size((await r.json()).freed)}`));
+            if (op === "clean" && i.kind === "worktree") load(box);
+          } catch (e) {
+            note.className = "small error"; note.textContent = e.message;
+            acts.querySelectorAll("button").forEach((x) => (x.disabled = false));
+          }
+        };
+        acts.append(b);
+      };
+      if (i.build_size) act(T.clean, "clean", "", `${T.cleanAsk}\n\n${i.path}\n${size(i.build_size)}`, false);
+      if (i.kind === "worktree") {
+        const lose = i.lose.length ? `\n\n⚠ ${T.lose}\n${i.lose.join("\n")}` : "";
+        act(T.remove, "remove", "danger", `${T.removeAsk}\n\n${i.path}${lose}`, !i.removable);
+      }
+      tr.append(what, num, acts); body.append(tr);
+    }
+    table.append(body);
+    const wrap = el("div", "stor-scroll"); wrap.append(table); box.replaceChildren(wrap);
+  };
+  sec.querySelectorAll("[data-machine]").forEach(load);
 })();

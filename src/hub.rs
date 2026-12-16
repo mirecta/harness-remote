@@ -112,6 +112,14 @@ impl Hub {
                 }
             }
         });
+        let hub = self.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(5 * 60)).await;
+            loop {
+                hub.cleanup_tick().await;
+                tokio::time::sleep(Duration::from_secs(3600)).await;
+            }
+        });
         tracing::info!("worker socket at {}", path.display());
         Ok(())
     }
@@ -647,6 +655,70 @@ impl Hub {
             }
         };
         Ok(Some(format!("↩ {} [{}](/s/{})", t("rework.started"), s.worker, s.id)))
+    }
+
+    pub async fn cleanup_enabled(&self) -> bool {
+        self.store.setting("worktree_cleanup").await.is_ok_and(|v| v.as_deref() != Some("off"))
+    }
+
+    /// Tidies the task worktrees of all online machines.
+    async fn cleanup_tick(&self) {
+        if !self.cleanup_enabled().await {
+            return;
+        }
+        for w in self.store.workers().await.unwrap_or_default() {
+            if self.is_online(&w.name) {
+                if let Err(e) = self.cleanup_worker(&w.name).await {
+                    tracing::warn!("worktree cleanup on {}: {e:#}", w.name);
+                }
+            }
+        }
+    }
+
+    /// A worktree goes a day after its last task was finished, once its work is in the default branch; the build
+    /// of one that has to stay goes after a week without a change. The worker refuses whatever would lose work.
+    async fn cleanup_worker(&self, worker: &str) -> Result<()> {
+        const BUILD_IDLE_SECS: i64 = 7 * 86400;
+        let day_ago = (chrono::Utc::now() - chrono::Duration::days(1)).format("%Y-%m-%dT%H:%M:%SZ").to_string();
+        let list = match self.request(worker, "wt.list", json!({}), Duration::from_secs(600)).await {
+            Err(e) if e.to_string().contains("unknown method") => return Ok(()), // an older worker
+            r => r?,
+        };
+        for it in list["items"].as_array().into_iter().flatten() {
+            let (Some(task), Some(path)) = (it["task"].as_i64(), it["path"].as_str()) else { continue };
+            let (tasks, live) = self.store.worktree_tasks(worker, path, Some(task)).await?;
+            if live || it["in_use"].is_string() {
+                continue;
+            }
+            let finished = tasks.iter().all(|t| {
+                matches!(t.status.as_str(), "done" | "cancelled") && t.completed_at.as_ref().unwrap_or(&t.updated_at).as_str() < day_ago.as_str()
+            });
+            let idle_secs = chrono::Utc::now().timestamp() - it["active"].as_i64().unwrap_or(i64::MAX / 2);
+            // Its tasks were deleted: then at least a day without a change.
+            let finished = finished && (!tasks.is_empty() || idle_secs >= 86400);
+            let has_build = it["builds"].as_array().is_some_and(|b| !b.is_empty());
+            let (method, what) = if finished && it["removable"] == true {
+                ("wt.remove", "worktree")
+            } else if has_build && idle_secs >= BUILD_IDLE_SECS {
+                ("wt.clean", "build")
+            } else {
+                continue;
+            };
+            match self.request(worker, method, json!({"path": path, "idle_secs": BUILD_IDLE_SECS}), Duration::from_secs(1800)).await {
+                Ok(r) => {
+                    let mb = r["freed"].as_i64().unwrap_or(0) as f64 / 1024.0 / 1024.0;
+                    let freed = if mb < 1024.0 { format!("{mb:.0} MB") } else { format!("{:.1} GB", mb / 1024.0) };
+                    tracing::info!("cleanup: {what} {path} on {worker}, {freed}");
+                    let project = self.store.project(it["project"].as_str().unwrap_or("")).await?;
+                    let on = tasks.iter().find(|t| t.id == task).map(|t| t.id);
+                    self.store
+                        .event(Some(project.id), on, "comment", "system", &format!("🧹 {what} `{path}` · {worker} · −{freed}"), json!({"cleanup": what}))
+                        .await?;
+                }
+                Err(e) => tracing::warn!("cleanup of {path} on {worker}: {e:#}"),
+            }
+        }
+        Ok(())
     }
 
     /// Deletes a message the session's agent has not got yet.

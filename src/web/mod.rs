@@ -2,6 +2,7 @@
 
 mod agent;
 mod rdp;
+mod storage;
 mod render;
 
 use std::collections::HashMap;
@@ -75,6 +76,11 @@ pub async fn serve(store: Store) -> anyhow::Result<()> {
         .route("/t/{id}/criteria/{cid}/toggle", post(criterion_toggle))
         .route("/t/{id}/criteria/{cid}/delete", post(criterion_delete))
         .route("/files/{id}", get(file))
+        .route("/storage", get(storage::page))
+        .route("/storage/tasks", post(storage::tasks))
+        .route("/storage/auto", post(storage::auto))
+        .route("/api/storage/{worker}", get(storage::machine))
+        .route("/api/storage/{worker}/{op}", post(storage::machine_action))
         .route("/settings", get(settings))
         .route("/settings/password", post(change_password))
         .route("/settings/tokens", post(create_token))
@@ -659,7 +665,9 @@ async fn task_review(State(app): State<App>, Path(id): Path<i64>, up: Upload) ->
     if !approve {
         let hub = app.hub.clone();
         let files = up.files.len();
-        tokio::spawn(async move { hub.rework_requested(id, &comment, files).await });
+        // A new task does not inherit the language of the request.
+        let lang = i18n::current();
+        tokio::spawn(i18n::LANG.scope(lang, async move { hub.rework_requested(id, &comment, files).await }));
     }
     back(format!("/t/{id}"))
 }

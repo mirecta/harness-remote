@@ -234,3 +234,16 @@ pub struct InboxMessage {
     pub delivered_at: Option<String>,
     pub delivered_via: String,
 }
+
+/// A done or cancelled task on the storage page.
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct FinishedTask {
+    pub id: i64,
+    pub project: String,
+    pub title: String,
+    pub status: String,
+    pub finished_at: String,
+    pub files: i64,
+    pub file_bytes: i64,
+    pub chat_bytes: i64,
+}
