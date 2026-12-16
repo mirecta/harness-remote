@@ -599,11 +599,14 @@ async fn handle(st: &Arc<State>, method: &str, p: &Value) -> Result<Value> {
         }
         "fs.tree" => {
             let root = root(st, p)?;
-            fs_tree(&root).await
+            let main = project(st, p["project"].as_str().unwrap_or(""))?.path;
+            fs_tree(&root, &main).await
         }
         "fs.read" => {
             let root = root(st, p)?;
-            let path = safe_join(&root, p["path"].as_str().unwrap_or(""))?;
+            let rel = p["path"].as_str().unwrap_or("");
+            // A worktree may link to folders of the main checkout (data that is not in git).
+            let path = safe_join(&root, rel).or_else(|e| linked_into(&root, rel, &project(st, p["project"].as_str().unwrap_or(""))?.path).ok_or(e))?;
             let meta = tokio::fs::metadata(&path).await.with_context(|| format!("{}", path.display()))?;
             const MAX: u64 = 20 * 1024 * 1024;
             if meta.len() > MAX {
@@ -943,6 +946,15 @@ fn safe_join(root: &Path, rel: &str) -> Result<PathBuf> {
     Ok(full)
 }
 
+/// `root/rel` when symlinks lead it into the main checkout `main` (and not anywhere else).
+fn linked_into(root: &Path, rel: &str, main: &Path) -> Option<PathBuf> {
+    if Path::new(rel).components().any(|c| !matches!(c, Component::Normal(_))) {
+        return None;
+    }
+    let full = root.join(rel).canonicalize().ok()?;
+    full.starts_with(main.canonicalize().ok()?).then_some(full)
+}
+
 // ------------------------------------------------------------------ sessions
 
 async fn session_start(st: &Arc<State>, p: &Value) -> Result<Value> {
@@ -1242,7 +1254,7 @@ async fn git(dir: &Path, args: &[&str]) -> Result<String> {
     Ok(s)
 }
 
-async fn fs_tree(root: &Path) -> Result<Value> {
+async fn fs_tree(root: &Path, main: &Path) -> Result<Value> {
     const LIMIT: usize = 30000;
     let files: Vec<String> = match git(root, &["ls-files", "-z", "-co", "--exclude-standard"]).await {
         Ok(out) => out.split('\0').filter(|s| !s.is_empty()).map(String::from).collect(),
@@ -1274,7 +1286,82 @@ async fn fs_tree(root: &Path) -> Result<Value> {
     files.sort();
     let truncated = files.len() > LIMIT;
     files.truncate(LIMIT);
-    Ok(json!({"files": files, "truncated": truncated}))
+    Ok(json!({"files": files, "ignored": ignored_files(root, main).await, "truncated": truncated}))
+}
+
+/// Files git ignores, so previews and generated data can be looked at too. Without build output and caches, files
+/// that usually hold secrets, and at most a few hundred per folder.
+async fn ignored_files(root: &Path, main: &Path) -> Vec<String> {
+    const PER_ENTRY: usize = 500;
+    const TOTAL: usize = 5000;
+    let Ok(out) = git(root, &["ls-files", "-z", "-oi", "--exclude-standard", "--directory"]).await else { return vec![] };
+    let skip = |name: &str| {
+        matches!(name, ".git" | "target" | "node_modules" | "__pycache__" | "venv" | "dist" | "build")
+            || name.starts_with('.')
+            || [".pem", ".key", ".p12", ".pyc"].iter().any(|e| name.ends_with(e))
+    };
+    let mut all = Vec::new();
+    for entry in out.split('\0').map(|e| e.trim_end_matches('/')).filter(|e| !e.is_empty()) {
+        if entry.split('/').any(skip) {
+            continue;
+        }
+        let (mut found, mut queue) = (Vec::new(), std::collections::VecDeque::from([entry.to_string()]));
+        while let Some(rel) = queue.pop_front() {
+            if found.len() >= PER_ENTRY {
+                break;
+            }
+            let path = root.join(&rel);
+            let link = path.symlink_metadata().is_ok_and(|m| m.is_symlink());
+            // Follow only a link at the top into the main checkout: no loops, nothing from elsewhere.
+            if link && (rel != entry || linked_into(root, &rel, main).is_none()) {
+                continue;
+            }
+            if path.is_dir() {
+                let mut names: Vec<String> = std::fs::read_dir(&path).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| !skip(n)).collect();
+                names.sort();
+                queue.extend(names.into_iter().map(|n| format!("{rel}/{n}")));
+            } else if path.is_file() {
+                found.push(rel);
+            }
+        }
+        all.append(&mut found);
+        if all.len() >= TOTAL {
+            break;
+        }
+    }
+    all.sort();
+    all
+}
+
+#[cfg(test)]
+mod tree_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn ignored_files_are_listed_and_links_stay_inside() {
+        let base = std::env::temp_dir().join(format!("hr-tree-{}", uuid::Uuid::new_v4()));
+        let (main, wt, other) = (base.join("main"), base.join("wt"), base.join("other"));
+        for d in [main.join("nahlady/16"), wt.join("target"), other.clone()] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        std::fs::write(main.join("nahlady/16/a.png"), "x").unwrap();
+        std::fs::write(other.join("secret"), "x").unwrap();
+        std::fs::write(wt.join(".gitignore"), "/nahlady\n/out\n/target\n.env\n").unwrap();
+        std::fs::write(wt.join(".env"), "x").unwrap();
+        std::fs::write(wt.join("target/b"), "x").unwrap();
+        std::os::unix::fs::symlink(main.join("nahlady"), wt.join("nahlady")).unwrap();
+        std::os::unix::fs::symlink(&other, wt.join("out")).unwrap();
+        git(&wt, &["init", "-q"]).await.unwrap();
+
+        let v = fs_tree(&wt, &main).await.unwrap();
+        assert_eq!(v["files"], json!([".gitignore"]));
+        assert_eq!(v["ignored"], json!(["nahlady/16/a.png"]));
+        assert!(safe_join(&wt, "nahlady/16/a.png").is_err());
+        assert!(linked_into(&wt, "nahlady/16/a.png", &main).is_some());
+        assert!(linked_into(&wt, "out/secret", &main).is_none());
+        assert!(linked_into(&wt, "../other/secret", &main).is_none());
+        std::fs::remove_dir_all(base).unwrap();
+    }
 }
 
 async fn git_status(root: &Path) -> Result<Value> {

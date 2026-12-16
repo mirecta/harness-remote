@@ -5,7 +5,8 @@
   const T = (k) => (window.I18N && window.I18N[k]) || k;
   const W = ws.dataset.worker, P = ws.dataset.project, SID = ws.dataset.session;
   let TASK = ws.dataset.task;
-  const ROOT = ws.dataset.root;
+  let ROOT = ws.dataset.root;
+  const OWN_ROOT = ROOT;
   const $ = (s, r = document) => r.querySelector(s);
 
   // ------------------------------------------------------------- helpers
@@ -45,6 +46,7 @@
     sql: "sql", glsl: "glsl", vert: "glsl", frag: "glsl", comp: "glsl", geom: "glsl", tesc: "glsl", tese: "glsl", hlsl: "cpp", wgsl: "rust", lua: "lua", rb: "ruby",
     php: "php", cs: "csharp", ini: "ini", cfg: "ini", conf: "ini", lock: "ini", diff: "diff", patch: "diff", proto: "protobuf", graphql: "graphql", r: "r", pl: "perl" };
   const IMG = ["png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "avif"];
+  const VIDEO = ["mp4", "webm", "mov", "m4v"];
   const extOf = (p) => { const n = p.split("/").pop().toLowerCase(); return n.includes(".") ? n.split(".").pop() : n; };
   const langOf = (p) => { const n = p.split("/").pop().toLowerCase(); if (n === "makefile") return "makefile"; if (n === "dockerfile") return "dockerfile"; return LANG[extOf(p)]; };
   function hl(code, lang) {
@@ -113,14 +115,15 @@
   }));
 
   // ---------------------------------------------------------------- tree
-  let FILES = [], STATUS = {}, openPath = null;
+  let FILES = [], IGNORED = new Set(), STATUS = {}, openPath = null;
   const treeEl = $("#tree"), filterEl = $("#tree-filter");
 
   async function loadTree() {
     if (!W) return;
     try {
       const v = await getJSON(api("tree", { root: ROOT }));
-      FILES = v.files || [];
+      IGNORED = new Set(v.ignored || []);
+      FILES = [...(v.files || []), ...IGNORED];
       renderTree();
       // #tab or #path/to/file in the URL (shareable links)
       const hash = decodeURIComponent(location.hash.slice(1));
@@ -145,15 +148,19 @@
 
   function fileRow(path, label) {
     const st = STATUS[path];
-    return h("a", { class: "tf" + (path === openPath ? " on" : "") + (st ? " st-" + st : ""), href: "#", title: path,
+    return h("a", { class: "tf" + (path === openPath ? " on" : "") + (st ? " st-" + st : "") + (IGNORED.has(path) ? " ign" : ""), href: "#", title: path,
       onclick: (e) => { e.preventDefault(); openFile(path); } }, label, st ? h("span", { class: "gs" }, st) : null);
   }
+
+  const onlyIgnored = (node, prefix) =>
+    node.files.every((f) => IGNORED.has(f)) && [...node.dirs.entries()].every(([n, d]) => onlyIgnored(d, prefix + n + "/"));
 
   function renderDir(node, prefix, container) {
     for (const [name, sub] of [...node.dirs.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
       const path = prefix + name + "/";
       const changed = Object.keys(STATUS).some((p) => p.startsWith(path));
-      const det = h("details", { class: "td" }, h("summary", { class: changed ? "changed" : "" }, name));
+      const ign = IGNORED.size && onlyIgnored(sub, path);
+      const det = h("details", { class: "td" }, h("summary", { class: changed ? "changed" : ign ? "ign" : "", title: ign ? T("ws.ignored") : null }, name));
       let rendered = false;
       det.addEventListener("toggle", () => {
         if (det.open && !rendered) { rendered = true; const box = h("div", { class: "tchildren" }); renderDir(sub, path, box); det.append(box); }
@@ -199,6 +206,15 @@
       body.append(h("div", { class: "imgview" }, h("img", { src: url, alt: path })));
       return;
     }
+    if (VIDEO.includes(ext)) {
+      // As a blob: seeking works without range requests to the machine.
+      try {
+        const r = await fetch(url);
+        if (!r.ok) throw new Error(await errorText(r));
+        if (openPath === path) body.append(h("video", { class: "vvideo", src: URL.createObjectURL(await r.blob()), controls: true, playsinline: true }));
+      } catch (e) { body.append(errBox(e.message)); }
+      return;
+    }
     if (ext === "pdf") { body.append(h("p", {}, h("a", { href: url, target: "_blank" }, path))); return; }
     try {
       const r = await fetch(url);
@@ -240,7 +256,7 @@
       const cnt = $("#changes-count");
       if (cnt) cnt.textContent = s.files.length || "";
       const br = $("#ws-branch");
-      if (br && s.branch) { br.hidden = false; br.textContent = "⎇ " + s.branch; }
+      if (br && s.branch && ROOT === OWN_ROOT) { br.hidden = false; br.textContent = "⎇ " + s.branch; }
       $("#git-branch").textContent = s.branch ? `⎇ ${s.branch}` + (s.ahead != null ? `  ↑${s.ahead} ↓${s.behind}` : "") : "";
       renderMerge(s);
       changesEl.replaceChildren();
@@ -324,6 +340,17 @@
     } catch (e) { el.replaceChildren(errBox(e.message)); }
   }
 
+  const rootEl = $("#ws-root");
+  rootEl && rootEl.addEventListener("change", () => {
+    ROOT = rootEl.value; openPath = null; FILES = []; IGNORED = new Set(); STATUS = {};
+    const u = new URL(location.href); u.hash = "";
+    if (!SID) u.searchParams.set("root", ROOT);
+    history.replaceState(null, "", u);
+    for (const id of ["#viewer", "#diff"]) $(id).replaceChildren(h("p", { class: "muted center" }, T("ws.select_file")));
+    treeEl.replaceChildren(); changesEl.replaceChildren(); $("#merge-box").hidden = true; $("#git-out").hidden = true;
+    loadTree(); loadStatus().then(() => filterEl.value || renderTree());
+    if (!$(".pane[data-pane=history]").hidden) loadHistory();
+  });
   $("#ws-refresh") && $("#ws-refresh").addEventListener("click", () => { loadTree(); loadStatus(); if (openPath) openFile(openPath); });
   const refreshSoon = debounce(() => { loadTree(); loadStatus(); if (openPath && !$(".pane[data-pane=files]").hidden) openFile(openPath); }, 1500);
 

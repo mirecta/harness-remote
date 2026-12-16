@@ -560,10 +560,11 @@ async fn task_page(State(app): State<App>, Path(id): Path<i64>) -> R {
     let done_criteria = criteria.iter().filter(|c| c.done).count();
     let sessions = s.agent_sessions(None, Some(id), 10).await?;
     let start = agent::start_form_ctx(&app, &project.slug, Some(&task)).await?;
+    let files_url = agent::files_url(&project.slug, &sessions);
     app.page(
         "task.html",
         context! { task, project, criteria, done_criteria, deps, blocks, open_questions, attachments, timeline, loose,
-                   statuses => STATUSES, branch_hint => crate::mcp::branch_name(id, ""), sessions, start },
+                   statuses => STATUSES, branch_hint => crate::mcp::branch_name(id, ""), sessions, start, files_url },
     )
 }
 

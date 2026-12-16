@@ -1144,6 +1144,19 @@ impl Store {
     }
 
     /// Online workers that have the project checked out.
+    /// Worktree folders sessions of a project have used on a machine, with the latest session's title; newest first.
+    pub async fn worktrees(&self, project_id: i64, worker: &str) -> Result<Vec<(String, String)>> {
+        let rows: Vec<(String, String, String)> = sqlx::query_as(
+            "SELECT cwd, title, MAX(created_at) AS last FROM agent_sessions
+             WHERE project_id = ? AND worker = ? AND cwd LIKE '%/task-%' GROUP BY cwd ORDER BY last DESC LIMIT 40",
+        )
+        .bind(project_id)
+        .bind(worker)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows.into_iter().map(|(cwd, title, _)| (cwd, title)).collect())
+    }
+
     pub async fn workers_for_project(&self, slug: &str) -> Result<Vec<WorkerRow>> {
         Ok(sqlx::query_as(
             "SELECT * FROM workers w WHERE online = 1 AND EXISTS

@@ -88,9 +88,10 @@ pub async fn session_page(State(app): State<App>, Path(id): Path<String>) -> R {
             None => "repo".into(),
         }
     };
+    let roots = browse_roots(&app, s.project_id, &s.worker, Some((&root, &s.cwd))).await?;
     app.page(
         "workspace.html",
-        context! { session => s, project, task, worker => s.worker, root, online,
+        context! { session => s, project, task, worker => s.worker, root, roots, online,
                    i18n => js_strings() },
     )
 }
@@ -100,16 +101,50 @@ fn worktree_task(cwd: &str) -> Option<i64> {
     cwd.rsplit('/').next()?.strip_prefix("task-")?.parse().ok()
 }
 
+/// Link to the files of a task: the worktree its latest session works in, or else the main folder.
+pub fn files_url(slug: &str, sessions: &[crate::model::AgentSession]) -> String {
+    match sessions.iter().find_map(|s| worktree_task(&s.cwd).map(|t| (&s.worker, t))) {
+        Some((w, t)) => format!("/p/{slug}/files?worker={w}&root=worktree:{t}"),
+        None => format!("/p/{slug}/files"),
+    }
+}
+
+/// Folders the file browser can show on a machine: the agent's own (session page), the main checkout, task worktrees.
+async fn browse_roots(app: &App, project_id: i64, worker: &str, own: Option<(&str, &str)>) -> anyhow::Result<Vec<Value>> {
+    let own_tree = own.and_then(|(_, cwd)| worktree_task(cwd));
+    let mut out = vec![];
+    if let (Some((root, _)), Some(task)) = (own, own_tree) {
+        out.push(json!({"value": root, "label": format!("{} (task-{task})", t("ws.root_agent"))}));
+    }
+    // A live session in the main checkout is browsed as "session:…", but it is the same folder.
+    let main = own.filter(|_| own_tree.is_none()).map_or("repo", |(root, _)| root);
+    out.push(json!({"value": main, "label": t("ws.root_repo")}));
+    for (cwd, title) in app.store.worktrees(project_id, worker).await? {
+        if let Some(task) = worktree_task(&cwd).filter(|x| own_tree != Some(*x)) {
+            let title: String = title.chars().take(50).collect();
+            out.push(json!({"value": format!("worktree:{task}"), "label": format!("{title} (task-{task})")}));
+        }
+    }
+    Ok(out)
+}
+
 /// Repository browser without an agent.
 pub async fn files_page(State(app): State<App>, Path(slug): Path<String>, Query(q): Query<FilesQuery>) -> R {
     let project = app.store.project(&slug).await?;
     let workers: Vec<String> = app.store.workers_for_project(&slug).await?.into_iter().map(|w| w.name).collect();
     let worker = q.worker.filter(|w| !w.is_empty()).or_else(|| workers.first().cloned());
     let online = worker.as_deref().is_some_and(|w| app.hub.is_online(w));
+    let root = q.root.filter(|r| !r.is_empty()).unwrap_or_else(repo);
+    let roots = match &worker {
+        Some(w) => browse_roots(&app, project.id, w, None).await?,
+        None => vec![],
+    };
+    // A worktree of another machine (the machine was switched): back to the main folder.
+    let root = if roots.iter().any(|r| r["value"] == root.as_str()) { root } else { repo() };
     app.page(
         "workspace.html",
         context! { session => Value::Null, project, task => Value::Null, worker, workers, online,
-                   root => q.root.unwrap_or_else(|| "repo".into()), i18n => js_strings() },
+                   root, roots, i18n => js_strings() },
     )
 }
 
@@ -121,7 +156,7 @@ fn js_strings() -> Value {
         "ws.source", "ws.thinking", "ws.plan", "ws.permission", "ws.status.starting", "ws.status.idle", "ws.status.running",
         "ws.status.ended", "ws.status.error", "ws.turn_end", "ws.offline", "ws.select_file", "ws.too_large", "ws.truncated",
         "ws.stop_confirm", "ws.whole_diff", "ws.copied", "ws.you", "ws.agent", "ws.copy_path",
-        "ws.send_note", "ws.inbox_waiting", "ws.inbox_hook", "ws.inbox_prompt", "ws.now_on",
+        "ws.send_note", "ws.inbox_waiting", "ws.inbox_hook", "ws.inbox_prompt", "ws.now_on", "ws.ignored",
     ];
     let mut m = serde_json::Map::new();
     for k in keys {

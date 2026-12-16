@@ -339,6 +339,10 @@ const TABLE: &[(&str, &str, &str, &str)] = &[
     ("ws.stop", "End session", "Ukončiť session", "Ukončit session"),
     ("ws.stop_confirm", "End this agent session? The agent process will be stopped.", "Ukončiť túto session? Proces agenta sa zastaví.", "Ukončit tuto session? Proces agenta se zastaví."),
     ("ws.prompt_ph", "Message for Claude… (Ctrl+Enter to send)", "Správa pre Claude… (Ctrl+Enter odošle)", "Zpráva pro Claude… (Ctrl+Enter odešle)"),
+    ("ws.root", "Folder", "Priečinok", "Složka"),
+    ("ws.root_repo", "Main project folder", "Hlavný priečinok projektu", "Hlavní složka projektu"),
+    ("ws.root_agent", "Agent's worktree", "Worktree agenta", "Worktree agenta"),
+    ("ws.ignored", "ignored by git", "mimo gitu (.gitignore)", "mimo git (.gitignore)"),
     ("ws.files", "Files", "Súbory", "Soubory"),
     ("ws.changes", "Changes", "Zmeny", "Změny"),
     ("ws.history", "History", "História", "Historie"),
@@ -387,7 +391,6 @@ const TABLE: &[(&str, &str, &str, &str)] = &[
     ("ws.you", "you", "ty", "ty"),
     ("ws.agent", "Claude", "Claude", "Claude"),
     ("ws.copy_path", "Copy path", "Kopírovať cestu", "Kopírovat cestu"),
-    ("ws.root_repo", "main checkout", "hlavné repo", "hlavní repo"),
 ];
 
 fn table() -> &'static HashMap<&'static str, [&'static str; 3]> {

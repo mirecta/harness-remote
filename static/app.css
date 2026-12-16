@@ -471,6 +471,9 @@ main.ws-main { max-width: none; padding: 0; }
 .td > summary::before { content: "▸ "; color: var(--muted); }
 .td[open] > summary::before { content: "▾ "; }
 .td > summary:hover { background: var(--bg-hover); }
+.td > summary.ign, .tf.ign { color: var(--muted); font-style: italic; }
+#ws-root { width: auto; max-width: min(22rem, 45vw); font-size: .82rem; padding: .2rem .5rem; align-self: center; }
+.vvideo { display: block; width: 100%; max-height: 75vh; background: #000; }
 .td > summary.changed { color: var(--c-warn); }
 .tchildren { padding-left: .85rem; border-left: 1px solid var(--line); margin-left: .45rem; }
 .tf { display: flex; justify-content: space-between; gap: .4rem; padding: .12rem .35rem; border-radius: 5px; color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
