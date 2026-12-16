@@ -626,18 +626,27 @@
         case "inbox": {
           breakText();
           const state = h("span", { class: "inbox-state muted small" }, T("ws.inbox_waiting"));
+          const del = h("button", { type: "button", class: "inbox-del", title: T("ws.inbox_delete"), onclick: async () => {
+            del.disabled = true;
+            try { await postJSON(`/api/sessions/${SID}/inbox_delete`, { id: ev.id }); }
+            catch (e) { del.disabled = false; alert(e.message); }
+          } }, "✕");
           const el = h("div", { class: "msg user inbox" + (ev.author === "human" ? "" : " from-other") },
-            h("div", { class: "who-line" }, "📨 " + (ev.author === "human" ? T("ws.you") : ev.author) + (ev.interrupt ? " · ⏹" : ""), " ", state),
+            h("div", { class: "who-line" }, "📨 " + (ev.author === "human" ? T("ws.you") : ev.author) + (ev.interrupt ? " · ⏹" : ""), " ", state, del),
             h("div", { class: "bubble" }, ev.text));
-          inboxEls.set(ev.id, state);
+          inboxEls.set(ev.id, { el, state, del });
           add(el);
           break;
         }
         case "inbox_delivered":
           for (const id of ev.ids || []) {
-            const st = inboxEls.get(id);
-            if (st) { st.textContent = "✓ " + T(ev.via === "hook" ? "ws.inbox_hook" : "ws.inbox_prompt"); st.classList.add("ok"); }
+            const m = inboxEls.get(id), st = m && m.state;
+            if (st) { m.del.remove(); st.textContent = "✓ " + T(ev.via === "hook" ? "ws.inbox_hook" : "ws.inbox_prompt"); st.classList.add("ok"); }
           }
+          break;
+        case "inbox_deleted":
+          inboxEls.get(ev.id)?.el.remove();
+          inboxEls.delete(ev.id);
           break;
         case "user":
           // Inbox messages handed over as a prompt are already shown as 📨 bubbles.

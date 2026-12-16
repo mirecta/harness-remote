@@ -156,7 +156,7 @@ fn js_strings() -> Value {
         "ws.source", "ws.thinking", "ws.plan", "ws.permission", "ws.status.starting", "ws.status.idle", "ws.status.running",
         "ws.status.ended", "ws.status.error", "ws.turn_end", "ws.offline", "ws.select_file", "ws.too_large", "ws.truncated",
         "ws.stop_confirm", "ws.whole_diff", "ws.copied", "ws.you", "ws.agent", "ws.copy_path",
-        "ws.send_note", "ws.inbox_waiting", "ws.inbox_hook", "ws.inbox_prompt", "ws.now_on", "ws.ignored",
+        "ws.send_note", "ws.inbox_waiting", "ws.inbox_hook", "ws.inbox_prompt", "ws.now_on", "ws.ignored", "ws.inbox_delete",
     ];
     let mut m = serde_json::Map::new();
     for k in keys {
@@ -194,13 +194,17 @@ pub async fn session_events(State(app): State<App>, Path(id): Path<String>, Quer
 
 /// POST /api/sessions/{id}/{action}  (prompt | permission | cancel | stop | mode | model)
 pub async fn session_action(State(app): State<App>, Path((id, action)): Path<(String, String)>, Json(body): Json<Value>) -> R {
-    if !matches!(action.as_str(), "prompt" | "permission" | "cancel" | "stop" | "mode" | "model" | "config" | "elicit" | "inbox" | "restart") {
+    if !matches!(action.as_str(), "prompt" | "permission" | "cancel" | "stop" | "mode" | "model" | "config" | "elicit" | "inbox" | "inbox_delete" | "restart") {
         return Err(anyhow::anyhow!("unknown action").into());
     }
     if action == "inbox" {
         let text = body["text"].as_str().filter(|t| !t.trim().is_empty()).ok_or_else(|| anyhow::anyhow!("empty message"))?;
         let r = app.hub.send_to_session(&id, "human", text, body["interrupt"].as_bool().unwrap_or(false)).await?;
         return Ok(Json(r).into_response());
+    }
+    if action == "inbox_delete" {
+        app.hub.delete_from_inbox(&id, body["id"].as_i64().ok_or_else(|| anyhow::anyhow!("missing id"))?).await?;
+        return Ok(Json(json!({"ok": true})).into_response());
     }
     if action == "restart" {
         // An ended session cannot be revived: start a new one like it (same machine, task, mode, worktree).

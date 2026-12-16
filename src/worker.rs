@@ -546,6 +546,15 @@ async fn handle(st: &Arc<State>, method: &str, p: &Value) -> Result<Value> {
                 Ok(json!({"via": "next tool call"}))
             }
         }
+        // Takes back a message the agent has not got yet.
+        "session.inbox_drop" => {
+            let s = session(st, p)?;
+            let id = p["id"].as_i64().unwrap_or(0);
+            let mut q = s.inbox.lock().unwrap();
+            let before = q.len();
+            q.retain(|(i, _)| *i != id);
+            Ok(json!({"dropped": q.len() < before}))
+        }
         "session.permission" => {
             let s = session(st, p)?;
             s.acp.resolve_permission(p["request_id"].as_str().unwrap_or(""), p["option_id"].as_str()).await?;

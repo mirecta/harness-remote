@@ -1244,6 +1244,26 @@ impl Store {
             .await?)
     }
 
+    pub async fn inbox_message(&self, session_id: &str, id: i64) -> Result<InboxMessage> {
+        sqlx::query_as("SELECT * FROM inbox WHERE id = ? AND session_id = ?")
+            .bind(id)
+            .bind(session_id)
+            .fetch_optional(&self.pool)
+            .await?
+            .ok_or_else(|| anyhow!("message {id} does not exist"))
+    }
+
+    /// Removes an undelivered message, also from the session's transcript.
+    pub async fn inbox_delete(&self, session_id: &str, id: i64) -> Result<()> {
+        sqlx::query("DELETE FROM inbox WHERE id = ? AND session_id = ? AND delivered_at IS NULL").bind(id).bind(session_id).execute(&self.pool).await?;
+        sqlx::query("DELETE FROM session_events WHERE session_id = ? AND json_extract(data, '$.kind') = 'inbox' AND json_extract(data, '$.id') = ?")
+            .bind(session_id)
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
     pub async fn inbox_pending_for_task(&self, task_id: i64) -> Result<i64> {
         Ok(sqlx::query_scalar(
             "SELECT COUNT(*) FROM inbox i LEFT JOIN agent_sessions s ON s.id = i.session_id

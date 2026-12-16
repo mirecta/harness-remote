@@ -545,6 +545,27 @@ impl Hub {
         Ok(json!({"message_id": msg.id, "delivery": r["via"]}))
     }
 
+    /// Deletes a message the session's agent has not got yet.
+    pub async fn delete_from_inbox(self: &Arc<Self>, session: &str, id: i64) -> Result<()> {
+        let s = self.store.agent_session(session).await?;
+        if self.store.inbox_message(session, id).await?.delivered_at.is_some() {
+            bail!("{}", crate::i18n::t("ws.inbox_too_late"));
+        }
+        // The queue is in the worker; an ended session has none any more.
+        if !matches!(s.status.as_str(), "ended" | "error") {
+            let r = self.request(&s.worker, "session.inbox_drop", json!({"session_id": session, "id": id}), Duration::from_secs(15)).await;
+            match r {
+                Ok(r) if r["dropped"] == true => {}
+                Ok(_) => bail!("{}", crate::i18n::t("ws.inbox_too_late")),
+                Err(e) if e.to_string().contains("unknown method") => bail!("{}", crate::i18n::t("ws.inbox_old_worker")),
+                Err(e) => return Err(e),
+            }
+        }
+        self.store.inbox_delete(session, id).await?;
+        self.session_event(session, json!({"kind": "inbox_deleted", "id": id})).await;
+        Ok(())
+    }
+
     /// A human commented on a task: tell whoever works on it, without interrupting.
     pub async fn on_task_comment(&self, task: &Task, author: &str, text: &str) {
         let text = format!("Comment on task #{} from {author}:\n{text}", task.id);
