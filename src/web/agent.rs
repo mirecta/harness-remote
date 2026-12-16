@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use axum::body::Body;
 use axum::extract::{Path, Query, State};
-use axum::http::header;
+use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::{Form, Json};
@@ -260,6 +260,8 @@ pub struct WsQuery {
     #[serde(default = "repo")]
     root: String,
     path: Option<String>,
+    /// Set by the download link: any size, saved instead of shown.
+    dl: Option<String>,
 }
 
 fn repo() -> String {
@@ -272,8 +274,15 @@ pub async fn ws_tree(State(app): State<App>, Path((worker, slug)): Path<(String,
 }
 
 /// Raw file bytes (for <img>, downloads and text viewing).
-pub async fn ws_raw(State(app): State<App>, Path((worker, slug)): Path<(String, String)>, Query(q): Query<WsQuery>) -> R {
+pub async fn ws_raw(State(app): State<App>, Path((worker, slug)): Path<(String, String)>, Query(q): Query<WsQuery>, headers: HeaderMap) -> R {
     let path = q.path.unwrap_or_default();
+    let media = mime_guess::from_path(&path).first().is_some_and(|m| matches!(m.type_().as_str(), "video" | "audio"));
+    if media || q.dl.is_some() {
+        let ask = json!({"project": slug, "root": q.root, "path": path});
+        if let Some(r) = raw_stream(&app, &worker, ask, &path, q.dl.is_some(), &headers).await? {
+            return Ok(r);
+        }
+    }
     let v = app.hub.request(&worker, "fs.read", json!({"project": slug, "root": q.root, "path": path}), Duration::from_secs(60)).await?;
     let data = base64::engine::general_purpose::STANDARD.decode(v["data"].as_str().unwrap_or(""))?;
     let binary = v["binary"].as_bool().unwrap_or(true);
@@ -289,6 +298,58 @@ pub async fn ws_raw(State(app): State<App>, Path((worker, slug)): Path<(String, 
         .header("Content-Security-Policy", "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'")
         .header(header::CACHE_CONTROL, "no-store")
         .body(Body::from(data))?)
+}
+
+/// A file of any size read from the machine piece by piece, as fast as the browser takes it, with byte ranges so
+/// videos can seek. None = the worker is too old for that.
+async fn raw_stream(app: &App, worker: &str, ask: Value, path: &str, download: bool, headers: &HeaderMap) -> anyhow::Result<Option<Response>> {
+    const PIECE: u64 = 512 * 1024;
+    let piece = move |offset: u64, len: u64| {
+        let mut p = ask.clone();
+        p["offset"] = json!(offset);
+        p["len"] = json!(len);
+        p
+    };
+    let stat = app.hub.request(worker, "fs.read", piece(0, 0), Duration::from_secs(60)).await?;
+    let (Some(_), Some(size)) = (stat["offset"].as_u64(), stat["size"].as_u64()) else { return Ok(None) };
+
+    let mime = mime_guess::from_path(path).first_or_octet_stream().essence_str().to_string();
+    let mime = if download { "application/octet-stream".into() } else { mime };
+    let name = std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().replace('"', "")).unwrap_or_default();
+    let res = Response::builder()
+        .header(header::CONTENT_TYPE, mime)
+        .header(header::CONTENT_DISPOSITION, format!("{}; filename=\"{name}\"", if download { "attachment" } else { "inline" }))
+        .header(header::ACCEPT_RANGES, "bytes")
+        .header("X-Content-Type-Options", "nosniff")
+        .header(header::CACHE_CONTROL, "no-store")
+        // nginx would otherwise pull the whole file from the machine, also when only a moment of it is watched.
+        .header("X-Accel-Buffering", "no");
+    let (res, start, end) = match headers.get(header::RANGE).and_then(|v| v.to_str().ok()).and_then(|v| super::byte_range(v, size)) {
+        Some(Ok((a, b))) => (res.status(StatusCode::PARTIAL_CONTENT).header(header::CONTENT_RANGE, format!("bytes {a}-{b}/{size}")), a, b + 1),
+        Some(Err(())) => {
+            return Ok(Some(
+                Response::builder().status(StatusCode::RANGE_NOT_SATISFIABLE).header(header::CONTENT_RANGE, format!("bytes */{size}")).body(Body::empty())?,
+            ))
+        }
+        None => (res, 0, size),
+    };
+    let (hub, worker) = (app.hub.clone(), worker.to_string());
+    let body = futures_util::stream::try_unfold(start, move |at| {
+        let (hub, worker, p) = (hub.clone(), worker.clone(), piece(at, PIECE.min(end - at)));
+        async move {
+            if at >= end {
+                return Ok(None);
+            }
+            let v = hub.request(&worker, "fs.read", p, Duration::from_secs(60)).await?;
+            let data = base64::engine::general_purpose::STANDARD.decode(v["data"].as_str().unwrap_or(""))?;
+            if data.is_empty() {
+                anyhow::bail!("the file got shorter while it was read");
+            }
+            let next = at + data.len() as u64;
+            Ok(Some((data, next)))
+        }
+    });
+    Ok(Some(res.header(header::CONTENT_LENGTH, end - start).body(Body::from_stream(body))?))
 }
 
 pub async fn ws_git_get(State(app): State<App>, Path((worker, slug, op)): Path<(String, String, String)>, Query(q): Query<WsQuery>) -> R {

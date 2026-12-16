@@ -617,6 +617,18 @@ async fn handle(st: &Arc<State>, method: &str, p: &Value) -> Result<Value> {
             // A worktree may link to folders of the main checkout (data that is not in git).
             let path = safe_join(&root, rel).or_else(|e| linked_into(&root, rel, &project(st, p["project"].as_str().unwrap_or(""))?.path).ok_or(e))?;
             let meta = tokio::fs::metadata(&path).await.with_context(|| format!("{}", path.display()))?;
+            // A piece of a file of any size (videos, downloads). len 0 = only the size.
+            if let Some(offset) = p["offset"].as_u64() {
+                use tokio::io::{AsyncReadExt, AsyncSeekExt};
+                let len = p["len"].as_u64().unwrap_or(0).min(1024 * 1024);
+                let mut data = Vec::new();
+                if len > 0 {
+                    let mut f = tokio::fs::File::open(&path).await?;
+                    f.seek(std::io::SeekFrom::Start(offset)).await?;
+                    f.take(len).read_to_end(&mut data).await?;
+                }
+                return Ok(json!({"size": meta.len(), "offset": offset, "data": base64::engine::general_purpose::STANDARD.encode(&data)}));
+            }
             const MAX: u64 = 20 * 1024 * 1024;
             if meta.len() > MAX {
                 bail!("file is too large to show ({} MB)", meta.len() / 1024 / 1024);

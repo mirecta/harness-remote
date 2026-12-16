@@ -200,18 +200,18 @@
     const body = h("div", { class: "viewer-body" });
     viewer.replaceChildren(head, body);
     if (TASK) actions.append(h("button", { class: "small-btn", onclick: (e) => attach(path, e.target) }, T("ws.attach")));
-    actions.append(h("a", { class: "btn small-btn", href: url, download: path.split("/").pop() }, T("ws.download")));
+    actions.append(h("a", { class: "btn small-btn", href: url + "&dl=1", download: path.split("/").pop() }, T("ws.download")));
 
     if (IMG.includes(ext)) {
       body.append(h("div", { class: "imgview" }, h("img", { src: url, alt: path })));
       return;
     }
     if (VIDEO.includes(ext)) {
-      // As a blob: seeking works without range requests to the machine.
       try {
-        const r = await fetch(url);
+        const r = await fetch(url, { headers: { Range: "bytes=0-0" } });
         if (!r.ok) throw new Error(await errorText(r));
-        if (openPath === path) body.append(h("video", { class: "vvideo", src: URL.createObjectURL(await r.blob()), controls: true, playsinline: true }));
+        r.body?.cancel();
+        if (openPath === path) body.append(h("video", { class: "vvideo", src: url, controls: true, playsinline: true, preload: "metadata" }));
       } catch (e) { body.append(errBox(e.message)); }
       return;
     }
