@@ -82,7 +82,7 @@
     <label>{{ t("sess.mode") }}
       <select name="mode">{% for md in ["default", "acceptEdits", "plan", "dontAsk", "bypassPermissions"] %}<option value="{{ md }}">{{ t("mode." ~ md) }}</option>{% endfor %}</select></label>
     <label>{{ t("sess.model") }}
-      <select name="model">{% for md in [["", t("sess.model_default")], ["opus", "Opus"], ["sonnet", "Sonnet"], ["haiku", "Haiku"], ["fable", "Fable"]] %}<option value="{{ md[0] }}">{{ md[1] }}</option>{% endfor %}</select></label>
+      <select name="model">{% for md in [["", t("sess.model_default")], ["opus", "Opus 5.5"], ["claude-opus-5", "Opus 5"], ["claude-opus-4-8", "Opus 4.8"], ["claude-opus-4-7", "Opus 4.7"], ["claude-opus-4-6", "Opus 4.6"], ["fable", "Fable 5.2"], ["claude-fable-5-1", "Fable 5.1"], ["claude-fable-5", "Fable 5"], ["sonnet", "Sonnet 5.5"], ["claude-sonnet-5", "Sonnet 5"], ["claude-sonnet-4-6", "Sonnet 4.6"], ["haiku", "Haiku 5.5"], ["claude-haiku-4-5-20251001", "Haiku 4.5"]] %}<option value="{{ md[0] }}">{{ md[1] }}</option>{% endfor %}</select></label>
     {% if action is startingwith("/p/") %}
     <label class="check" title="{{ t("sess.dispatcher_hint") }}"><input type="checkbox" name="dispatcher" value="1"> {{ t("sess.dispatcher") }}</label>
     <p class="small muted">{{ t("sess.dispatcher_hint") }}</p>

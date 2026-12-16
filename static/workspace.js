@@ -337,7 +337,7 @@
       sel.innerHTML = "";
       for (const it of items) {
         const o = document.createElement("option");
-        o.value = it.id; o.textContent = it.name || it.id; if (it.description) o.title = it.description;
+        o.value = it.id; o.textContent = sel === modelEl && it.id === "default" && it.description ? `Default (${it.description.split(" · ")[0]})` : it.name || it.id; if (it.description) o.title = it.description;
         sel.appendChild(o);
       }
       if (current) sel.value = current;

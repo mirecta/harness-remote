@@ -94,7 +94,8 @@ Opakované spustenie nič nepokazí. Na ďalšom PC stačí repo naklonovať a v
 a web potom vie:
 
 - **spustiť Claude Code** na tasku alebo projekte (tlačidlo *▶ Spustiť agenta*), s chatom, živými diffmi,
-  schvaľovaním povolení, výberom režimu a modelu. Používa rovnaký ACP adaptér ako Zed (berie sa z inštalácie Zedu);
+  schvaľovaním povolení, výberom režimu a modelu. Spúšťa Claude Code nainštalovaný
+  na PC (`claude`, aspoň 2.1.328); ak tam nie je, použije ten zo Zedu. ACP adaptér berie zo Zedu, inak cez `npx`;
 - **prehliadať súbory** repa (strom, zvýraznenie syntaxe, obrázky, markdown, PDF) a odkazovať na ne (`…/files#src/main.rs`);
 - **git**: zmeny s diffom, commit, push, história;
 - **pokračovať v Zede**: na stránke session je priečinok a `claude --resume <id>`.

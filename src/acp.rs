@@ -31,7 +31,8 @@ pub struct Acp {
 }
 
 impl Acp {
-    pub async fn spawn(cmd: &[String], cwd: &Path, events: Events) -> Result<Arc<Self>> {
+    /// `claude`: the Claude Code binary the adapter should run (None = its own).
+    pub async fn spawn(cmd: &[String], claude: Option<&Path>, cwd: &Path, events: Events) -> Result<Arc<Self>> {
         let (prog, args) = cmd.split_first().ok_or_else(|| anyhow!("empty ACP command"))?;
         let mut command = Command::new(prog);
         // A worker started from inside another Claude Code session must not leak its
@@ -41,6 +42,9 @@ impl Acp {
             if k == "CLAUDECODE" || k == "AI_AGENT" || k.starts_with("CLAUDE_CODE_") || k == "CLAUDE_PID" || k == "CLAUDE_AGENT_SDK_VERSION" || k == "CLAUDE_EFFORT" {
                 command.env_remove(k.as_ref());
             }
+        }
+        if let Some(bin) = claude {
+            command.env("CLAUDE_CODE_EXECUTABLE", bin);
         }
         let mut child = command
             .args(args)

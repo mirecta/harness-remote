@@ -64,7 +64,8 @@ struct Project {
 struct Config {
     name: String,
     remote: String,
-    acp: Vec<String>,
+    /// Adapter command from the config; None = find it at every session start.
+    acp: Option<Vec<String>>,
     worktrees: PathBuf,
     model: String,
     /// Local RDP port for remote desktop in the web UI: None = detect (3390, 3389), Some(0) = off.
@@ -75,7 +76,8 @@ struct Config {
 const EXAMPLE: &str = r#"# ~/.config/harnessr/worker.toml
 # name = "mirotower"                 # default: hostname
 # remote = "ssh server harnessr"      # how to reach the harnessr server
-# acp = ["npx", "-y", "@zed-industries/claude-agent-acp"]   # default: Zed's installed adapter if present
+# acp = ["npx", "-y", "@agentclientprotocol/claude-agent-acp@latest"]   # default: Zed's installed adapter, else this;
+#                                    # it runs the `claude` installed on this machine, else the one bundled with the adapter
 # worktrees = "~/harnessr-worktrees"  # git worktrees for task branches
 # model = "default"                  # default model for new sessions (default, opus, sonnet, haiku, fable, …)
 # rdp_port = 3390                    # remote desktop in the web UI (default: detect 3390, then 3389; 0 = off)
@@ -96,6 +98,32 @@ fn expand(p: &str) -> PathBuf {
 
 fn home() -> PathBuf {
     std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/"))
+}
+
+/// The oldest Claude Code the adapter can drive.
+const MIN_CLAUDE: [u64; 3] = [2, 1, 328];
+
+/// The Claude Code installed on this machine, with its version. None = use the one bundled with the adapter
+/// (nothing installed, or too old for the adapter).
+async fn installed_claude() -> Option<(PathBuf, String)> {
+    let mut dirs: Vec<PathBuf> = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default();
+    dirs.push(home().join(".local/bin"));
+    dirs.push(home().join(".claude/local"));
+    for bin in dirs.into_iter().map(|d| d.join("claude")).filter(|b| b.is_file()) {
+        let run = tokio::process::Command::new(&bin).arg("--version").stdin(std::process::Stdio::null()).kill_on_drop(true).output();
+        let Ok(Ok(out)) = tokio::time::timeout(Duration::from_secs(10), run).await else { continue };
+        let text = String::from_utf8_lossy(&out.stdout);
+        let Some(version) = text.split_whitespace().next() else { continue };
+        if claude_new_enough(version) {
+            return Some((bin, version.to_string()));
+        }
+        eprintln!("{} is Claude Code {version}, too old for the adapter: skipped", bin.display());
+    }
+    None
+}
+
+fn claude_new_enough(version: &str) -> bool {
+    version.split('.').map(|x| x.parse().ok()).collect::<Option<Vec<u64>>>().is_some_and(|v| v.len() == 3 && v[..] >= MIN_CLAUDE[..])
 }
 
 /// Zed's installed claude-agent-acp (newest version), else npx.
@@ -132,8 +160,8 @@ fn default_acp() -> Vec<String> {
     versions.sort();
     match versions.pop() {
         Some((_, entry)) => vec!["node".into(), entry.to_string_lossy().into_owned()],
-        // Without Zed: the current adapter package (the old @zed-industries one is stuck at old models).
-        None => vec!["npx".into(), "-y".into(), "@agentclientprotocol/claude-agent-acp".into()],
+        // Without Zed: the current adapter package. `@latest`, because plain npx keeps whatever it cached first.
+        None => vec!["npx".into(), "-y".into(), "@agentclientprotocol/claude-agent-acp@latest".into()],
     }
 }
 
@@ -216,7 +244,7 @@ fn load_config(path: &Path) -> Result<Config> {
     Ok(Config {
         name: f.name.unwrap_or_else(hostname),
         remote: f.remote.unwrap_or_else(|| "ssh server harnessr".into()),
-        acp: f.acp.filter(|a| !a.is_empty()).unwrap_or_else(default_acp),
+        acp: f.acp.filter(|a| !a.is_empty()),
         worktrees: expand(&f.worktrees.unwrap_or_else(|| "~/harnessr-worktrees".into())),
         model: f.model.filter(|m| !m.is_empty()).unwrap_or_else(|| "default".into()),
         rdp_port: f.rdp_port,
@@ -251,7 +279,8 @@ pub async fn run(args: WorkerArgs) -> Result<()> {
     }
     let path = args.config.unwrap_or_else(|| config_dir().join("worker.toml"));
     let cfg = load_config(&path)?;
-    eprintln!("harnessr worker '{}' → {}  (agent: {})", cfg.name, cfg.remote, cfg.acp.join(" "));
+    let claude = installed_claude().await.map(|(b, v)| format!("{} {v}", b.display())).unwrap_or_else(|| "bundled with the adapter".into());
+    eprintln!("harnessr worker '{}' → {}  (claude: {claude}; adapter: {})", cfg.name, cfg.remote, cfg.acp.clone().unwrap_or_else(default_acp).join(" "));
     for (slug, p) in &cfg.projects {
         eprintln!("  {slug}: {}{}", p.path.display(), if p.auto { "  ⚡auto" } else { "" });
     }
@@ -997,10 +1026,12 @@ async fn start_inner(st: &Arc<State>, sid: &str, slug: &str, proj: &Project, p: 
     };
     let branch = git(&cwd, &["rev-parse", "--abbrev-ref", "HEAD"]).await.map(|b| b.trim().to_string()).unwrap_or_default();
 
-    // Zed updates replace its versioned adapter directory: look it up again if the path is gone.
-    let stale = st.cfg.acp.iter().any(|a| a.starts_with('/') && !Path::new(a).exists());
-    let cmd = if stale { default_acp() } else { st.cfg.acp.clone() };
-    let acp = Acp::spawn(&cmd, &cwd, events.clone()).await?;
+    // Looked up for every session: Zed and Claude Code update themselves while the worker runs.
+    let (cmd, claude) = match &st.cfg.acp {
+        Some(cmd) => (cmd.clone(), None),
+        None => (default_acp(), installed_claude().await.map(|(bin, _)| bin)),
+    };
+    let acp = Acp::spawn(&cmd, claude.as_deref(), &cwd, events.clone()).await?;
     acp.request(
         "initialize",
         json!({"protocolVersion": 1, "clientCapabilities": {"fs": {"readTextFile": false, "writeTextFile": false}, "terminal": false, "elicitation": {"form": {}}},
@@ -1041,10 +1072,18 @@ async fn start_inner(st: &Arc<State>, sid: &str, slug: &str, proj: &Project, p: 
         models = json!(opt["options"].as_array().map(|o| o.iter().map(|x| json!({"id": x["value"], "name": x["name"], "description": x["description"]})).collect::<Vec<_>>()).unwrap_or_default());
         model = opt["currentValue"].as_str().unwrap_or("").to_string();
         let want = p["model"].as_str().filter(|m| !m.is_empty()).unwrap_or(&st.cfg.model).to_string();
-        let available = opt["options"].as_array().is_some_and(|a| a.iter().any(|o| o["value"] == want.as_str()));
-        if available && want != model {
-            acp.request("session/set_config_option", json!({"sessionId": acp_id, "configId": "model", "value": want})).await?;
-            model = want;
+        if want != model {
+            // The adapter also resolves ids it does not list (claude-opus-5-5 → opus); it answers with the model in use.
+            match acp.request("session/set_config_option", json!({"sessionId": acp_id, "configId": "model", "value": want})).await {
+                Ok(r) => {
+                    let now = r["configOptions"].as_array().and_then(|a| a.iter().find(|o| o["id"] == "model")).and_then(|o| o["currentValue"].as_str());
+                    model = now.unwrap_or(&want).to_string();
+                }
+                // Do not fail the session, but do not switch models silently either.
+                Err(_) => {
+                    let _ = events.send(json!({"kind": "error", "message": format!("Model '{want}' is not available on {}, using '{model}'.", st.cfg.name)}));
+                }
+            }
         }
     }
     // The rest of the adapter's select options, for pickers on the web (mode and model have their own).
@@ -1311,4 +1350,15 @@ async fn git_diff(root: &Path, path: Option<&str>) -> Result<Value> {
         text.truncate(cut);
     }
     Ok(json!({"diff": text, "truncated": truncated}))
+}
+
+#[cfg(test)]
+mod claude_version_tests {
+    use super::claude_new_enough;
+
+    #[test]
+    fn version_check() {
+        assert!(claude_new_enough("2.1.328") && claude_new_enough("2.1.347") && claude_new_enough("2.2.0") && claude_new_enough("3.0.0"));
+        assert!(!claude_new_enough("2.1.83") && !claude_new_enough("1.9.999") && !claude_new_enough("") && !claude_new_enough("nonsense"));
+    }
 }
