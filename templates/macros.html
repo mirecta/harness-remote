@@ -34,6 +34,11 @@
 {% macro thumb(a) -%}
 {% if a.mime is startingwith("image/") and a.mime != "image/svg+xml" %}
 <a class="thumb" href="/files/{{ a.id }}" title="{{ a.filename }}{% if a.caption %} — {{ a.caption }}{% endif %}"><img src="/files/{{ a.id }}" loading="lazy" alt="{{ a.filename }}"></a>
+{% elif a.mime is startingwith("video/") %}
+<div class="video">
+  <video src="/files/{{ a.id }}#t=0.1" controls playsinline preload="metadata"></video>
+  <a href="/files/{{ a.id }}" target="_blank" title="{{ a.filename }}">🎬 {{ a.caption or a.filename }} <span class="muted">{{ a.size|filesize }}</span></a>
+</div>
 {% else %}
 <a class="file" href="/files/{{ a.id }}" target="_blank">📎 {{ a.filename }} <span class="muted">{{ a.size|filesize }}</span></a>
 {% endif %}

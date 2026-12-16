@@ -881,7 +881,11 @@ impl Store {
     }
 
     pub async fn read_attachment(&self, a: &Attachment) -> Result<Vec<u8>> {
-        Ok(tokio::fs::read(self.cfg.files_dir().join(&a.path)).await?)
+        Ok(tokio::fs::read(self.attachment_path(a)).await?)
+    }
+
+    pub fn attachment_path(&self, a: &Attachment) -> std::path::PathBuf {
+        self.cfg.files_dir().join(&a.path)
     }
 
     // ---------------------------------------------------------------- memory

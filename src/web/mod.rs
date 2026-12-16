@@ -723,19 +723,85 @@ async fn criterion_delete(State(app): State<App>, Path((id, cid)): Path<(i64, i6
     back(format!("/t/{id}"))
 }
 
-async fn file(State(app): State<App>, Path(id): Path<i64>) -> R {
+async fn file(State(app): State<App>, Path(id): Path<i64>, headers: HeaderMap) -> R {
+    use tokio::io::{AsyncReadExt, AsyncSeekExt};
     let a = app.store.attachment(id).await?;
-    let data = app.store.read_attachment(&a).await?;
+    let mut f = tokio::fs::File::open(app.store.attachment_path(&a)).await?;
+    let size = f.metadata().await?.len();
     // SVG and HTML could run scripts on our origin: serve them as downloads.
-    let inline = a.mime.starts_with("image/") && a.mime != "image/svg+xml" || a.mime == "application/pdf" || a.mime.starts_with("text/plain");
+    let inline = a.mime.starts_with("image/") && a.mime != "image/svg+xml"
+        || a.mime.starts_with("video/")
+        || a.mime.starts_with("audio/")
+        || a.mime == "application/pdf"
+        || a.mime.starts_with("text/plain");
     let disp = format!("{}; filename=\"{}\"", if inline { "inline" } else { "attachment" }, a.filename.replace('"', ""));
-    Ok(Response::builder()
+    let res = Response::builder()
         .header(header::CONTENT_TYPE, &a.mime)
         .header(header::CONTENT_DISPOSITION, disp)
         // Attachment ids are never reused and files never change: cache for good.
         .header(header::CACHE_CONTROL, "private, max-age=31536000, immutable")
-        .header("X-Content-Type-Options", "nosniff")
-        .body(Body::from(data))?)
+        .header(header::ACCEPT_RANGES, "bytes")
+        .header("X-Content-Type-Options", "nosniff");
+    // Players need ranges to seek (and Safari to play at all).
+    let (res, start, len) = match headers.get(header::RANGE).and_then(|v| v.to_str().ok()).and_then(|v| byte_range(v, size)) {
+        Some(Ok((start, end))) => {
+            let res = res.status(StatusCode::PARTIAL_CONTENT).header(header::CONTENT_RANGE, format!("bytes {start}-{end}/{size}"));
+            (res, start, end - start + 1)
+        }
+        Some(Err(())) => {
+            return Ok(Response::builder()
+                .status(StatusCode::RANGE_NOT_SATISFIABLE)
+                .header(header::CONTENT_RANGE, format!("bytes */{size}"))
+                .body(Body::empty())?)
+        }
+        None => (res, 0, size),
+    };
+    f.seek(std::io::SeekFrom::Start(start)).await?;
+    // Stream it: videos are too big to load into memory for every request.
+    let body = futures_util::stream::try_unfold(f.take(len), |mut f| async move {
+        let mut buf = vec![0; 64 * 1024];
+        let n = f.read(&mut buf).await?;
+        buf.truncate(n);
+        Ok::<_, std::io::Error>((n > 0).then_some((buf, f)))
+    });
+    Ok(res.header(header::CONTENT_LENGTH, len).body(Body::from_stream(body))?)
+}
+
+/// First and last byte of a single `Range: bytes=…`. None = ignore the header and send everything, Err = out of bounds.
+fn byte_range(v: &str, size: u64) -> Option<Result<(u64, u64), ()>> {
+    let (from, to) = v.strip_prefix("bytes=")?.split_once('-')?;
+    let (start, end) = if from.is_empty() {
+        let n: u64 = to.parse().ok()?;
+        if n == 0 {
+            return Some(Err(()));
+        }
+        (size.saturating_sub(n), size.saturating_sub(1))
+    } else {
+        let start: u64 = from.parse().ok()?;
+        let end = if to.is_empty() { u64::MAX } else { to.parse().ok()? };
+        if end < start {
+            return None;
+        }
+        (start, end.min(size.saturating_sub(1)))
+    };
+    Some(if start < size { Ok((start, end)) } else { Err(()) })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::byte_range;
+
+    #[test]
+    fn byte_ranges() {
+        assert_eq!(byte_range("bytes=0-", 100), Some(Ok((0, 99))));
+        assert_eq!(byte_range("bytes=10-19", 100), Some(Ok((10, 19))));
+        assert_eq!(byte_range("bytes=90-500", 100), Some(Ok((90, 99))));
+        assert_eq!(byte_range("bytes=-10", 100), Some(Ok((90, 99))));
+        assert_eq!(byte_range("bytes=100-", 100), Some(Err(())));
+        assert_eq!(byte_range("bytes=0-", 0), Some(Err(())));
+        assert_eq!(byte_range("bytes=0-1,5-6", 100), None);
+        assert_eq!(byte_range("bytes=9-3", 100), None);
+    }
 }
 
 // ------------------------------------------------------------------- memory
