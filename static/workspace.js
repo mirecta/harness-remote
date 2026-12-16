@@ -47,6 +47,8 @@
     php: "php", cs: "csharp", ini: "ini", cfg: "ini", conf: "ini", lock: "ini", diff: "diff", patch: "diff", proto: "protobuf", graphql: "graphql", r: "r", pl: "perl" };
   const IMG = ["png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "avif"];
   const VIDEO = ["mp4", "webm", "mov", "m4v"];
+  const AUDIO = ["wav", "mp3", "ogg", "oga", "opus", "flac", "m4a", "aac"];
+  const isMedia = (path) => VIDEO.includes(extOf(path)) || AUDIO.includes(extOf(path));
   const extOf = (p) => { const n = p.split("/").pop().toLowerCase(); return n.includes(".") ? n.split(".").pop() : n; };
   const langOf = (p) => { const n = p.split("/").pop().toLowerCase(); if (n === "makefile") return "makefile"; if (n === "dockerfile") return "dockerfile"; return LANG[extOf(p)]; };
   function hl(code, lang) {
@@ -206,12 +208,15 @@
       body.append(h("div", { class: "imgview" }, h("img", { src: url, alt: path })));
       return;
     }
-    if (VIDEO.includes(ext)) {
+    if (isMedia(path)) {
       try {
         const r = await fetch(url, { headers: { Range: "bytes=0-0" } });
         if (!r.ok) throw new Error(await errorText(r));
         r.body?.cancel();
-        if (openPath === path) body.append(h("video", { class: "vvideo", src: url, controls: true, playsinline: true, preload: "metadata" }));
+        if (openPath === path) {
+          const audio = AUDIO.includes(ext);
+          body.append(h(audio ? "audio" : "video", { class: audio ? "vaudio" : "vvideo", src: url, controls: true, playsinline: true, preload: "metadata" }));
+        }
       } catch (e) { body.append(errBox(e.message)); }
       return;
     }
@@ -352,7 +357,7 @@
     if (!$(".pane[data-pane=history]").hidden) loadHistory();
   });
   $("#ws-refresh") && $("#ws-refresh").addEventListener("click", () => { loadTree(); loadStatus(); if (openPath) openFile(openPath); });
-  const refreshSoon = debounce(() => { loadTree(); loadStatus(); if (openPath && !$(".pane[data-pane=files]").hidden) openFile(openPath); }, 1500);
+  const refreshSoon = debounce(() => { loadTree(); loadStatus(); if (openPath && !isMedia(openPath) && !$(".pane[data-pane=files]").hidden) openFile(openPath); }, 1500);
 
   // ----------------------------------------------------------------- chat
   if (SID) initChat();

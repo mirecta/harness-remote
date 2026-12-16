@@ -288,6 +288,9 @@ ol.timeline { list-style: none; padding: 0; margin: 0 0 1rem .4rem; border-left:
   transition: transform .15s, box-shadow .15s;
 }
 .thumb:hover img { transform: scale(1.02); box-shadow: var(--shadow); }
+.audio { display: flex; flex-direction: column; gap: .3rem; width: 340px; max-width: 100%; font-size: .85rem; padding-right: 2rem; box-sizing: border-box; }
+.audio audio, .vaudio { display: block; width: 100%; }
+.vaudio { max-width: 640px; margin: 2rem auto; }
 .video { display: flex; flex-direction: column; gap: .3rem; width: 480px; max-width: 100%; font-size: .85rem; }
 .video video { display: block; width: 100%; aspect-ratio: 16 / 9; background: #000; border-radius: var(--radius-sm); border: 1px solid var(--line); }
 .small-g .thumb img { max-height: 76px; }

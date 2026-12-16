@@ -89,8 +89,8 @@ document.querySelectorAll("form").forEach((f) =>
   const scope = !m ? "" : m[1] === "t" ? `?task=${m[2]}` : `?project=${encodeURIComponent(decodeURIComponent(m[2]))}`;
   const busy = () => {
     if (document.querySelector(".lightbox.open")) return true;
-    // Reloading would throw a video back to the start.
-    if ([...document.querySelectorAll("video")].some((v) => v.currentTime > 0.5 && !v.ended)) return true;
+    // Reloading would throw a video or sound back to the start.
+    if ([...document.querySelectorAll("video, audio")].some((v) => v.currentTime > 0.5 && !v.ended)) return true;
     const a = document.activeElement;
     if (a && (a.tagName === "TEXTAREA" || a.tagName === "INPUT" || a.tagName === "SELECT")) return true;
     if ([...document.querySelectorAll("textarea, input:not([type=hidden]):not([type=checkbox])")].some((el) => el.value && el.defaultValue !== el.value)) return true;
