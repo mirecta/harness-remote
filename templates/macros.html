@@ -41,11 +41,13 @@
 <div class="audio">
   <audio src="/files/{{ a.id }}" controls preload="metadata"></audio>
   <a href="/files/{{ a.id }}" target="_blank" title="{{ a.filename }}">🔊 {{ a.caption or a.filename }} <span class="muted">{{ a.size|filesize }}</span></a>
+  <a class="dl-link" href="/files/{{ a.id }}?dl=1" download="{{ a.filename }}">⬇ {{ t("ws.download") }}</a>
 </div>
 {% elif a.mime is startingwith("video/") %}
 <div class="video">
   <video src="/files/{{ a.id }}#t=0.1" controls playsinline preload="metadata"></video>
   <a href="/files/{{ a.id }}" target="_blank" title="{{ a.filename }}">🎬 {{ a.caption or a.filename }} <span class="muted">{{ a.size|filesize }}</span></a>
+  <a class="dl-link" href="/files/{{ a.id }}?dl=1" download="{{ a.filename }}">⬇ {{ t("ws.download") }}</a>
 </div>
 {% else %}
 <a class="file" href="/files/{{ a.id }}" target="_blank">📎 {{ a.filename }} <span class="muted">{{ a.size|filesize }}</span></a>
@@ -55,6 +57,7 @@
 {# A file of a task with its delete button; `event` = timeline entry to come back to #}
 {% macro task_file(a, event=none) -%}
 <div class="att">{{ thumb(a) }}
+  {% if not (a.mime is startingwith("video/") or a.mime is startingwith("audio/")) %}<a class="att-dl" href="/files/{{ a.id }}?dl=1" download="{{ a.filename }}" title="{{ t("ws.download") }} {{ a.filename }}" aria-label="{{ t("ws.download") }} {{ a.filename }}">⬇</a>{% endif %}
   <form method="post" action="/t/{{ a.task_id }}/files/{{ a.id }}/delete{% if event %}?event={{ event }}{% endif %}" onsubmit="return confirm(this.dataset.ask)" data-ask="{{ t("task.delete_file") }} {{ a.filename }} ({{ a.size|filesize }})"><button class="att-del" title="{{ t("task.delete_file") }} {{ a.size|filesize }}">✕</button></form>
 </div>
 {%- endmacro %}

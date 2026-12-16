@@ -270,7 +270,7 @@ document.querySelectorAll("form.machine-add").forEach((form) => {
     box = document.createElement("div");
     box.className = "lightbox";
     box.innerHTML = `<figure><img alt=""><figcaption><span class="lb-cap"></span><span class="lb-n muted"></span>
-      <a class="lb-orig" target="_blank" title="Original">↗</a></figcaption></figure>
+      <a class="lb-orig" target="_blank" title="Original">↗</a><a class="lb-dl" download>⬇</a></figcaption></figure>
       <button type="button" class="lb-prev" aria-label="Previous">‹</button><button type="button" class="lb-next" aria-label="Next">›</button>
       <button type="button" class="lb-close" aria-label="Close">✕</button>`;
     document.body.appendChild(box);
@@ -296,6 +296,10 @@ document.querySelectorAll("form.machine-add").forEach((form) => {
     box.querySelector(".lb-cap").textContent = a.title || a.querySelector("img")?.alt || "";
     box.querySelector(".lb-n").textContent = list.length > 1 ? `${at + 1} / ${list.length}` : "";
     box.querySelector(".lb-orig").href = a.href;
+    // The download link next to the thumbnail (attachments of tasks have one).
+    const from = a.parentElement.querySelector(".att-dl"), dl = box.querySelector(".lb-dl");
+    dl.hidden = !from;
+    if (from) { dl.href = from.href; dl.download = from.download; dl.textContent = "⬇ " + from.title.split(" ")[0]; }
     box.querySelectorAll(".lb-prev, .lb-next").forEach((b) => (b.hidden = list.length < 2));
     // Preload the neighbours so flipping is instant.
     for (const d of [1, -1]) { const n = list[(at + d + list.length) % list.length]; if (n) new Image().src = n.href; }

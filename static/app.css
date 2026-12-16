@@ -734,3 +734,11 @@ header.top .bell { order: 1; } header.top .after-bell { order: 2; }
   .board-acts > details > summary { font-size: .88rem; overflow: hidden; }
   .board-acts .more { padding: 0 .6rem; align-self: stretch; height: auto; }
 }
+
+/* download an attachment */
+.att-dl { position: absolute; top: 4px; right: 2.3rem; padding: .1rem .5rem; font-size: .8rem; line-height: 1.2; border-radius: 999px; background: rgba(0,0,0,.6); color: #fff; opacity: .6; transition: opacity .15s; }
+.att-dl:hover { background: var(--accent); color: var(--on-accent); } .att:hover .att-dl, .att-dl:focus { opacity: 1; }
+.att:has(> .file) .att-dl { position: static; }
+.dl-link { align-self: flex-start; font-weight: 600; }
+.lightbox .lb-dl { color: #fff; font-weight: 600; white-space: nowrap; }
+@media (hover: none) { .att-dl { opacity: 1; right: 2.7rem; } .att-dl, .att-del { padding: .3rem .65rem; font-size: .9rem; } .dl-link { padding: .3rem 0; } .lightbox .lb-dl, .lightbox .lb-orig { padding: .5rem; } }

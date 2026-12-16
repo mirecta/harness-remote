@@ -764,18 +764,22 @@ async fn criterion_delete(State(app): State<App>, Path((id, cid)): Path<(i64, i6
     back(format!("/t/{id}"))
 }
 
-async fn file(State(app): State<App>, Path(id): Path<i64>, headers: HeaderMap) -> R {
+async fn file(State(app): State<App>, Path(id): Path<i64>, Query(q): Query<HashMap<String, String>>, headers: HeaderMap) -> R {
     use tokio::io::{AsyncReadExt, AsyncSeekExt};
     let a = app.store.attachment(id).await?;
     let mut f = tokio::fs::File::open(app.store.attachment_path(&a)).await?;
     let size = f.metadata().await?.len();
     // SVG and HTML could run scripts on our origin: serve them as downloads.
-    let inline = a.mime.starts_with("image/") && a.mime != "image/svg+xml"
+    let shown = a.mime.starts_with("image/") && a.mime != "image/svg+xml"
         || a.mime.starts_with("video/")
         || a.mime.starts_with("audio/")
         || a.mime == "application/pdf"
         || a.mime.starts_with("text/plain");
-    let disp = format!("{}; filename=\"{}\"", if inline { "inline" } else { "attachment" }, a.filename.replace('"', ""));
+    let inline = shown && !q.contains_key("dl");
+    // Plain ASCII name for old clients, the real one (diacritics) percent-encoded.
+    let ascii: String = a.filename.chars().map(|c| if c.is_ascii_graphic() && !"\"\\".contains(c) || c == ' ' { c } else { '_' }).collect();
+    let utf8: String = a.filename.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
+    let disp = format!("{}; filename=\"{ascii}\"; filename*=UTF-8''{utf8}", if inline { "inline" } else { "attachment" });
     let res = Response::builder()
         .header(header::CONTENT_TYPE, &a.mime)
         .header(header::CONTENT_DISPOSITION, disp)
