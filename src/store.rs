@@ -71,7 +71,7 @@ pub struct TaskPatch {
 }
 
 /// Lease (minutes) a task gets when the human answers the agent's question.
-const ANSWER_LEASE_MINUTES: i64 = 5 * 60;
+const ANSWER_LEASE_MINUTES: i64 = 8 * 60;
 
 #[derive(Clone)]
 

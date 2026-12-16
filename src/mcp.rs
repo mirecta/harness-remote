@@ -314,8 +314,8 @@ impl Server {
             }
             "wait_for_answer" => {
                 let id = req_i64(a, "task_id")?;
-                // Default: wait up to 5 hours. The human may be away; blocking is cheap (no tokens).
-                let timeout = opt_i64(a, "timeout_seconds").unwrap_or(5 * 3600).clamp(5, 12 * 3600);
+                // Default: wait up to 8 hours. The human may be away; blocking is cheap (no tokens).
+                let timeout = opt_i64(a, "timeout_seconds").unwrap_or(8 * 3600).clamp(5, 12 * 3600);
                 let start = std::time::Instant::now();
                 let deadline = start + std::time::Duration::from_secs(timeout as u64);
                 let progress = a.get("__progress").cloned();
@@ -568,7 +568,7 @@ fn tools() -> Vec<Value> {
         tool("post_progress", "Record progress on a task the human can follow; optionally check off criteria ids.", json!({"task_id": task_id, "message":{"type":"string","description":"Markdown"}, "check_criteria":{"type":"array","items":{"type":"integer"}}}), &["task_id","message"]),
         tool("check_criterion", "Check (or uncheck with done=false) an acceptance criterion.", json!({"task_id": task_id, "criterion_id":{"type":"integer"}, "done":{"type":"boolean"}}), &["task_id","criterion_id"]),
         tool("ask_question", "Ask the human a question; they get a push notification and the task becomes blocked until answered.", json!({"task_id": task_id, "question":{"type":"string"}, "options":{"type":"array","items":{"type":"string"},"description":"Optional suggested answers"}}), &["task_id","question"]),
-        tool("wait_for_answer", "Block until all questions on the task are answered (default up to 5 hours; timeout_seconds max 43200). The human answers on the web, often much later, so prefer waiting over ending your turn.", json!({"task_id": task_id, "timeout_seconds":{"type":"integer"}}), &["task_id"]),
+        tool("wait_for_answer", "Block until all questions on the task are answered (default up to 8 hours; timeout_seconds max 43200). The human answers on the web, often much later, so prefer waiting over ending your turn.", json!({"task_id": task_id, "timeout_seconds":{"type":"integer"}}), &["task_id"]),
         tool("finish_task", "Work is done: all criteria must be checked. Moves the task to human review (or done). Attach screenshots first for UI work.", json!({"task_id": task_id, "summary":{"type":"string","description":"What was done, how, how to verify (markdown)"}}), &["task_id","summary"]),
         tool("release_task", "Give a task back (cannot or should not continue).", json!({"task_id": task_id, "reason":{"type":"string"}}), &["task_id","reason"]),
         tool("set_status", "Force a status (e.g. cancelled). Prefer claim/finish/release.", json!({"task_id": task_id, "status":{"type":"string","enum":["todo","in_progress","blocked","review","done","cancelled"]}, "note":{"type":"string"}}), &["task_id","status"]),

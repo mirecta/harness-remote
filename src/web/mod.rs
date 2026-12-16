@@ -656,6 +656,11 @@ async fn task_review(State(app): State<App>, Path(id): Path<i64>, up: Upload) ->
     if approve && up.checked("merge") {
         app.hub.merge_approved(id).await?;
     }
+    if !approve {
+        let hub = app.hub.clone();
+        let files = up.files.len();
+        tokio::spawn(async move { hub.rework_requested(id, &comment, files).await });
+    }
     back(format!("/t/{id}"))
 }
 

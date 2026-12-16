@@ -580,6 +580,75 @@ impl Hub {
         Ok(format!("🔀 {} [{}](/s/{})", t("merge.started"), s.worker, s.id))
     }
 
+    /// The human sent a task back for rework: hand the review to the agent that is still there, else start one
+    /// in the same folder on the same machine (unless the autopilot picks it up). What happened is written on the task.
+    pub async fn rework_requested(self: &Arc<Self>, task_id: i64, comment: &str, files: usize) {
+        let note = match self.start_rework(task_id, comment, files).await {
+            Ok(Some(n)) => n,
+            Ok(None) => return,
+            Err(e) => format!("⚠ {}: {e:#}", crate::i18n::t("rework.failed")),
+        };
+        if let Ok(task) = self.store.task(task_id).await {
+            let _ = self.store.event(Some(task.project_id), Some(task.id), "comment", "system", &note, json!({"rework": true})).await;
+        }
+    }
+
+    async fn start_rework(self: &Arc<Self>, task_id: i64, comment: &str, files: usize) -> Result<Option<String>> {
+        use crate::i18n::t;
+        let task = self.store.task(task_id).await?;
+        let mut text = format!(
+            "The human reviewed task #{id} \"{title}\" and sent it back for rework:\n\n{comment}",
+            id = task.id,
+            title = task.title,
+            comment = comment.trim()
+        );
+        if files > 0 {
+            text.push_str(&format!("\n\n({files} file(s) attached to the review: see get_task / view_attachment)"));
+        }
+        text.push_str(&format!(
+            "\n\nIt is held for you: claim_task(task_id={id}), make these changes, commit and push, then finish_task again.",
+            id = task.id
+        ));
+        let live: Vec<AgentSession> =
+            self.store.live_sessions_for_task(task.id).await?.into_iter().filter(|s| s.role != "dispatcher").collect();
+        if let Some(s) = live.first() {
+            // Held for this agent, so the autopilot does not hand it to another one meanwhile.
+            let _ = self.store.claim(task.id, &s.worker).await;
+            self.send_to_session(&s.id, "human", &text, false).await?;
+            return Ok(Some(format!("↩ {} [{}](/s/{})", t("rework.told"), s.worker, s.id)));
+        }
+        let project = self.store.project_by_id(task.project_id).await?;
+        if project.autopilot {
+            // The autopilot takes To do tasks itself and reads the review in get_task.
+            self.autopilot_kick();
+            return Ok(None);
+        }
+        let sessions = self.store.agent_sessions(None, Some(task.id), 20).await?;
+        let Some(last) = sessions.iter().find(|s| s.role != "dispatcher" && !s.cwd.is_empty()) else {
+            // Done outside harnessr sessions (Zed, terminal): whoever claimed it last gets it with its next harnessr call.
+            let Some(agent) = self.store.last_claimer(task.id).await? else { return Ok(None) };
+            self.store.inbox_add(None, Some(task.id), "human", &text).await?;
+            return Ok(Some(format!("↩ {} {agent}", t("rework.inbox"))));
+        };
+        let task = self.store.claim(task.id, &last.worker).await?;
+        let prompt = format!(
+            "{text}\n\nFirst call get_context(project=\"{slug}\") and get_task(task_id={id}); look at the review's image attachments with view_attachment. \
+             Nobody is watching live: if a decision is unclear, ask_question and wait_for_answer. When done: finish_task, then write_handoff.",
+            slug = project.slug,
+            id = task.id
+        );
+        let mode = if last.mode.is_empty() { "default" } else { &last.mode };
+        let worktree = crate::worker::worktree_task(&last.cwd);
+        let s = match self.start_session(&last.worker, &project.slug, Some(&task), mode, "", worktree, &prompt, true, "agent", "rework").await {
+            Ok(s) => s,
+            Err(e) => {
+                let _ = self.store.release(task.id, &last.worker, &format!("could not start an agent for the rework: {e:#}")).await;
+                return Err(e);
+            }
+        };
+        Ok(Some(format!("↩ {} [{}](/s/{})", t("rework.started"), s.worker, s.id)))
+    }
+
     /// Deletes a message the session's agent has not got yet.
     pub async fn delete_from_inbox(self: &Arc<Self>, session: &str, id: i64) -> Result<()> {
         let s = self.store.agent_session(session).await?;
