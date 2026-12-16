@@ -97,13 +97,15 @@
   <div class="col col-{{ col.status }}" data-status="{{ col.status }}">
     <h3>{{ col.label }} <span class="count">{{ col.total }}</span></h3>
     <div class="col-cards">
-    {% for x in col.tasks %}{{ m.card(x, false, loop.index if col.status == "todo" else none) }}{% endfor %}
+    {% for x in col.tasks %}{{ m.card(x, false, loop.index if col.status == "todo" else none, false, takers|length > 0) }}{% endfor %}
     </div>
     {% if col.status == "done" and col.total > col.tasks|length %}<a class="small" href="?all_done=1">{{ t("board.show_all", n=col.total) }}</a>{% endif %}
   </div>
 {% endfor %}
 </div>
 {% if cancelled %}<p class="muted small">{{ t("board.cancelled_hidden", n=cancelled) }}</p>{% endif %}
+
+{% if takers %}{{ m.give_dialog(takers) }}{% endif %}
 
 {# Less important, so below the board and folded. #}
 <div class="board-extra">

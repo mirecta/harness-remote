@@ -768,3 +768,17 @@ header.top .viewer-nav { gap: .7rem; }
 .msg-pics { display: flex; flex-wrap: wrap; gap: .4rem; margin-top: .4rem; } .msg-pics:first-child { margin-top: 0; }
 .msg-pics .thumb img { display: block; max-width: 240px; max-height: 200px; border-radius: 8px; }
 .ws-chat.over { outline: 2px dashed var(--accent); outline-offset: -6px; }
+
+/* give a task to a running agent */
+.card-give { margin: -.2rem -.35rem -.2rem auto; padding: 0 .4rem; min-height: 0; height: 1.5rem; line-height: 1; font-size: .9rem; border: 0; background: none; box-shadow: none; border-radius: 6px; opacity: .6; }
+.card:hover .card-give, .card-give:focus-visible { opacity: 1; }
+.card-give:hover { background: color-mix(in srgb, var(--accent) 25%, transparent); }
+.give-btn { display: flex; width: 100%; justify-content: center; margin: .5rem 0; }
+dialog.give { width: min(480px, 94vw); max-height: 85dvh; padding: 0; border: 1px solid var(--line); border-radius: 12px; background: var(--bg-elev); color: var(--text); box-shadow: var(--shadow-lg); }
+dialog.give::backdrop { background: rgb(0 0 0 / .5); }
+dialog.give form { padding: 1rem; margin: 0; } dialog.give p { margin: 0; }
+.give-task { font-weight: 550; overflow-wrap: anywhere; }
+.give-list { display: flex; flex-direction: column; gap: .4rem; }
+.give-list button { display: flex; flex-direction: column; align-items: flex-start; gap: .1rem; width: 100%; height: auto; padding: .5rem .7rem; text-align: left; }
+.give-list .clip { max-width: 100%; }
+@media (max-width: 1000px) { .card-give { opacity: 1; height: 2rem; padding: 0 .7rem; margin-top: -.35rem; margin-bottom: -.35rem; } }

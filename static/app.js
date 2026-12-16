@@ -95,7 +95,7 @@ document.querySelectorAll("form").forEach((f) =>
     if (a && (a.tagName === "TEXTAREA" || a.tagName === "INPUT" || a.tagName === "SELECT")) return true;
     if ([...document.querySelectorAll("textarea, input:not([type=hidden]):not([type=checkbox])")].some((el) => el.value && el.defaultValue !== el.value)) return true;
     if ([...document.querySelectorAll("input[type=file]")].some((el) => el.files.length)) return true;
-    return !!document.querySelector("details.pop[open], details.edit[open], .card.dragging");
+    return !!document.querySelector("details.pop[open], details.edit[open], dialog[open], .card.dragging");
   };
   const tick = async () => {
     try {
@@ -196,6 +196,19 @@ document.querySelectorAll("form").forEach((f) =>
     col.addEventListener("dragleave", (e) => { if (!col.contains(e.relatedTarget)) col.classList.remove("over"); });
     col.addEventListener("drop", (e) => e.preventDefault());
   });
+})();
+
+// "Give to a running agent" (board cards, task page).
+(() => {
+  const dlg = document.getElementById("give");
+  if (!dlg) return;
+  document.querySelectorAll("[data-give]").forEach((b) => b.addEventListener("click", (e) => {
+    e.preventDefault(); e.stopPropagation();
+    dlg.querySelector("form").action = `/t/${b.dataset.give}/give`;
+    dlg.querySelector(".give-task").textContent = `#${b.dataset.give} ${b.dataset.title}`;
+    dlg.showModal();
+  }));
+  dlg.addEventListener("click", (e) => { if (e.target === dlg || e.target.closest("[data-close]")) dlg.close(); });
 })();
 
 // Theme toggle: auto → light → dark (stored in localStorage, applied in <head> to avoid a flash).

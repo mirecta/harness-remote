@@ -9,7 +9,7 @@
 
 {% macro prio(p) -%}{% if p < 2 %}<span class="prio p{{ p }}">{{ p|prio }}</span>{% elif p == 3 %}<span class="prio p3">{{ p|prio }}</span>{% endif %}{%- endmacro %}
 
-{% macro card(t_, show_project=false, pos=none, viewer=false) -%}
+{% macro card(t_, show_project=false, pos=none, viewer=false, give=false) -%}
 <a class="card prio-{{ t_.priority }}" href="/t/{{ t_.id }}" draggable="{{ "false" if show_project or viewer else "true" }}" data-id="{{ t_.id }}">
   <div class="card-top">
     {% if pos %}<span class="pos">{{ pos }}.</span>{% endif %}
@@ -19,6 +19,7 @@
     {% if t_.status == "done" and not show_project and not viewer %}<button type="button" class="card-del" title="{{ t("task.delete") }}" aria-label="{{ t("task.delete") }}" data-confirm="{{ t("task.delete_confirm") }}
 
 #{{ t_.id }} {{ t_.title }}">✕</button>{% endif %}
+    {% if give and t_.status == "todo" and t_.open_deps == 0 %}<button type="button" class="card-give" data-give="{{ t_.id }}" data-title="{{ t_.title }}" title="{{ t("give.button") }}" aria-label="{{ t("give.button") }}">🤝</button>{% endif %}
   </div>
   <div class="card-title">{{ t_.title }}</div>
   {% if t_.criteria_total > 0 %}
@@ -123,4 +124,22 @@
   <div class="pop-body stack wide-form"><p class="muted">{{ t("sess.no_workers") }}</p></div>
 {% endif %}
 </details>
+{% endmacro %}
+
+{# Gives a task to an agent that is already running; opened by [data-give] buttons. #}
+{% macro give_dialog(takers) %}
+<dialog class="give" id="give">
+  <form method="post" class="stack">
+    <div class="row between"><strong>{{ t("give.title") }}</strong><button type="button" class="link" data-close aria-label="{{ t("common.cancel") }}">✕</button></div>
+    <div class="give-task"></div>
+    <p class="small muted">{{ t("give.hint") }}</p>
+    <textarea name="note" rows="2" placeholder="{{ t("give.note_ph") }}"></textarea>
+    <div class="give-list">
+    {% for a in takers %}<button name="session" value="{{ a.id }}">
+      <span class="clip">{{ a.title }}</span>
+      <span class="small muted">{{ a.worker }} · {% if a.waiting %}🔐 {{ t("ws.status.waiting") }}{% elif a.busy_on %}{{ t("give.after") }} #{{ a.busy_on }}{% elif a.status == "running" %}{{ t("ws.status.running") }}{% else %}✓ {{ t("give.free") }}{% endif %} · {{ a.updated_at|ago }}</span>
+    </button>{% endfor %}
+    </div>
+  </form>
+</dialog>
 {% endmacro %}

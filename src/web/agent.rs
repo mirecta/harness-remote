@@ -46,6 +46,19 @@ pub async fn start_task_session(State(app): State<App>, Path(id): Path<i64>, For
     back(format!("/s/{}", s.id))
 }
 
+#[derive(Deserialize)]
+pub struct GiveForm {
+    session: String,
+    #[serde(default)]
+    note: String,
+}
+
+/// Gives a To do task to an agent that is already running.
+pub async fn give_task(State(app): State<App>, Path(id): Path<i64>, Form(f): Form<GiveForm>) -> R {
+    app.hub.hand_over(id, &f.session, &f.note).await?;
+    back(format!("/s/{}", f.session))
+}
+
 pub async fn start_project_session(State(app): State<App>, Path(slug): Path<String>, Form(f): Form<StartForm>) -> R {
     let mode = if f.mode.is_empty() { "default" } else { &f.mode };
     let (role, prompt) = if f.dispatcher.is_some() {

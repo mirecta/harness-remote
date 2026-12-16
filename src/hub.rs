@@ -452,16 +452,20 @@ impl Hub {
         if s.task_id == Some(task_id) || s.project_id != task.project_id || s.role == "dispatcher" || !held {
             return;
         }
-        if let Err(e) = self.store.move_agent_session(session, &task).await {
+        if let Err(e) = self.move_session(session, &task).await {
             tracing::warn!("session {session} to #{task_id}: {e:#}");
-            return;
         }
-        let ev = json!({"kind": "task", "task_id": task.id, "title": crate::store::session_title(&task)});
+    }
+
+    async fn move_session(&self, session: &str, task: &Task) -> Result<()> {
+        self.store.move_agent_session(session, task).await?;
+        let ev = json!({"kind": "task", "task_id": task.id, "title": crate::store::session_title(task)});
         if let Ok(seq) = self.store.add_session_event(session, &ev).await {
             if let Some(tx) = self.inner.lock().unwrap().sessions.get(session).cloned() {
                 let _ = tx.send((seq, ev.to_string()));
             }
         }
+        Ok(())
     }
 
     /// `worktree` = the task whose worktree to work in (normally `task` itself); None = the main checkout.
@@ -514,6 +518,64 @@ impl Hub {
             }
         });
         Ok(sess)
+    }
+
+    /// Live sessions of a project that can be given another task, the free ones first. `busy_on` = the task such
+    /// an agent has to finish before.
+    pub async fn takers(&self, project_id: i64) -> Result<Vec<Value>> {
+        let mut out = vec![];
+        for s in self.store.live_agent_sessions(None).await? {
+            if s.project_id != project_id || s.role == "dispatcher" || s.status == "starting" || !self.is_online(&s.worker) {
+                continue;
+            }
+            let busy_on = self.unfinished_task(&s).await;
+            out.push(json!({"id": s.id, "worker": s.worker, "title": s.title, "status": s.status, "waiting": s.waiting, "updated_at": s.updated_at, "busy_on": busy_on}));
+        }
+        out.sort_by_key(|v| (!v["busy_on"].is_null(), v["status"] == "running", std::cmp::Reverse(v["updated_at"].as_str().unwrap_or("").to_string())));
+        Ok(out)
+    }
+
+    /// The task the session's agent still has in progress.
+    async fn unfinished_task(&self, s: &AgentSession) -> Option<i64> {
+        let t = self.store.task(s.task_id?).await.ok()?;
+        (matches!(t.status.as_str(), "in_progress" | "blocked") && t.assignee.as_deref() == Some(s.worker.as_str())).then_some(t.id)
+    }
+
+    /// The human gives a To do task to an agent that is already running, so it keeps what it learned on earlier tasks.
+    pub async fn hand_over(&self, task_id: i64, session: &str, note: &str) -> Result<()> {
+        use crate::i18n::t;
+        let task = self.store.task(task_id).await?;
+        let s = self.store.agent_session(session).await?;
+        if matches!(s.status.as_str(), "ended" | "error" | "starting") || !self.is_online(&s.worker) {
+            bail!("{}", t("give.gone"));
+        }
+        if task.status != "todo" || s.project_id != task.project_id || s.role == "dispatcher" {
+            bail!("{}", t("give.not_todo"));
+        }
+        let busy_on = self.unfinished_task(&s).await;
+        // Held for this agent, so nobody else takes it meanwhile.
+        self.store.claim(task.id, &s.worker).await?;
+        // An autonomous session would be stopped when the turn it is in ends.
+        self.store.set_session_auto(session, false).await?;
+        let res = match self.send_to_session(session, "human", &hand_over_prompt(&task, busy_on, note), false).await {
+            // A busy one moves to the task when it claims it.
+            Ok(_) if busy_on.is_none() => self.move_session(session, &task).await,
+            r => r.map(|_| ()),
+        };
+        if let Err(e) = res {
+            let _ = self.store.set_session_auto(session, s.auto).await;
+            let _ = self.store.release(task.id, &s.worker, &format!("could not be handed to the agent: {e:#}")).await;
+            return Err(e);
+        }
+        let mut text = format!("🤝 {} [{}](/s/{})", t("give.told"), s.worker, s.id);
+        if let Some(b) = busy_on {
+            text.push_str(&format!(" ({} #{b})", t("give.after")));
+        }
+        if !note.trim().is_empty() {
+            text.push_str(&format!("\n\n{}", note.trim()));
+        }
+        self.store.event(Some(task.project_id), Some(task.id), "comment", "system", &text, json!({"handed": session})).await?;
+        Ok(())
     }
 
     /// Forwards a browser action (prompt, permission, cancel, stop, mode) to the session's worker.
@@ -1093,6 +1155,23 @@ pub fn default_prompt(task: Option<&Task>, slug: &str) -> String {
         ),
         None => format!("Call get_context(project=\"{slug}\") and give me a short overview of the project state, then wait for instructions."),
     }
+}
+
+/// For an agent that worked on another task of the same project before.
+fn hand_over_prompt(task: &Task, busy_on: Option<i64>, note: &str) -> String {
+    let first = busy_on.map(|b| format!(" First finish #{b} (finish_task), then start with this one.")).unwrap_or_default();
+    let note = if note.trim().is_empty() { String::new() } else { format!("\n\nNote from the human: {}", note.trim()) };
+    format!(
+        "The human gives you another task: #{id} \"{title}\". Use what you already know from this session.{first}{note}\n\n\
+         1. get_task(task_id={id}); look at every image attachment with view_attachment. It is held for you: claim_task(task_id={id}).\n\
+         2. Stay in this folder, but keep the tasks apart: commit what is left of the earlier task on its own branch and push it. If you are in a task worktree, then git fetch and create the branch `{branch}` from the remote default branch; only if this task needs earlier work that is not merged yet, create it from that branch and say so in post_progress. In the main checkout follow the project's habits.\n\
+         3. Implement it: post_progress, check criteria, commit and link_commit; screenshots for UI work; ask_question when a decision is unclear.\n\
+         4. When done: everything committed, the branch pushed, finish_task with a summary and how to verify, then write_handoff.\n\
+         5. Reviews and approvals of the earlier task may still reach you: switch to its branch for them, then come back.",
+        id = task.id,
+        title = task.title,
+        branch = crate::mcp::branch_name(task.id, &task.title),
+    )
 }
 
 /// What an agent does after the human approved its task.

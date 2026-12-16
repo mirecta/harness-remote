@@ -102,6 +102,7 @@ pub async fn serve(store: Store) -> anyhow::Result<()> {
         .route("/p/{slug}/autopilot", post(autopilot_set))
         .route("/api/tasks/{id}/attachments", post(api_upload))
         .route("/t/{id}/sessions", post(agent::start_task_session))
+        .route("/t/{id}/give", post(agent::give_task))
         .route("/p/{slug}/sessions", post(agent::start_project_session))
         .route("/p/{slug}/files", get(agent::files_page))
         .route("/p/{slug}/machines", post(machine_add))
@@ -496,10 +497,11 @@ async fn board(State(app): State<App>, Path(slug): Path<String>, Query(q): Query
     let sessions = s.agent_sessions(Some(project.id), None, 8).await?;
     let start = agent::start_form_ctx(&app, &project.slug, None).await?;
     let machines = machines_ctx(&app, &project).await?;
+    let takers = app.hub.takers(project.id).await?;
     app.page(
         "board.html",
         context! { project, columns, cancelled, handoff => handoffs.into_iter().next(), open_tasks => open, done, counted, all_done => q.all_done.is_some(),
-                   sessions, start, machines },
+                   sessions, start, machines, takers },
     )
 }
 
@@ -615,10 +617,11 @@ async fn task_page(State(app): State<App>, Path(id): Path<i64>) -> R {
     let sessions = s.agent_sessions(None, Some(id), 10).await?;
     let start = agent::start_form_ctx(&app, &project.slug, Some(&task)).await?;
     let files_url = agent::files_url(&project.slug, &sessions);
+    let takers = if task.status == "todo" { app.hub.takers(project.id).await? } else { vec![] };
     app.page(
         "task.html",
         context! { task, project, criteria, done_criteria, deps, blocks, open_questions, attachments, timeline, loose,
-                   statuses => STATUSES, branch_hint => crate::mcp::branch_name(id, ""), sessions, start, files_url },
+                   statuses => STATUSES, branch_hint => crate::mcp::branch_name(id, ""), sessions, start, files_url, takers },
     )
 }
 

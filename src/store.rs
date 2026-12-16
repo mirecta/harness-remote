@@ -1398,6 +1398,11 @@ impl Store {
         Ok(())
     }
 
+    pub async fn set_session_auto(&self, id: &str, auto: bool) -> Result<()> {
+        sqlx::query("UPDATE agent_sessions SET auto = ? WHERE id = ?").bind(auto).bind(id).execute(&self.pool).await?;
+        Ok(())
+    }
+
     // ----------------------------------------------------------------- inbox
 
     pub async fn inbox_add(&self, session_id: Option<&str>, task_id: Option<i64>, author: &str, body: &str) -> Result<InboxMessage> {
