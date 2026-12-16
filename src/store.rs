@@ -893,6 +893,34 @@ impl Store {
         self.attachment(id).await
     }
 
+    /// Keeps an image sent in an agent chat. It goes away with the session.
+    pub async fn save_chat_image(&self, session: &str, filename: &str, bytes: &[u8]) -> Result<i64> {
+        self.agent_session(session).await?;
+        let filename = sanitize_filename(filename);
+        let mime = mime_guess::from_path(&filename).first_or_octet_stream().essence_str().to_string();
+        if !mime.starts_with("image/") || mime == "image/svg+xml" {
+            bail!("{filename}: not an image");
+        }
+        // What the agent could not look at is better refused now.
+        let (copy, max) = (bytes.to_vec(), self.cfg.agent_image_max_px);
+        tokio::task::spawn_blocking(move || crate::images::for_agent(&copy, max)).await?.with_context(|| filename.clone())?;
+        let ext = std::path::Path::new(&filename).extension().and_then(|e| e.to_str()).unwrap_or("bin").to_lowercase();
+        let rel = format!("chat/{}.{ext}", uuid::Uuid::new_v4());
+        let abs = self.cfg.files_dir().join(&rel);
+        std::fs::create_dir_all(abs.parent().unwrap())?;
+        tokio::fs::write(&abs, bytes).await.with_context(|| format!("writing {}", abs.display()))?;
+        Ok(sqlx::query("INSERT INTO attachments (session_id, filename, mime, size, path, author) VALUES (?,?,?,?,?,?)")
+            .bind(session)
+            .bind(&filename)
+            .bind(&mime)
+            .bind(bytes.len() as i64)
+            .bind(&rel)
+            .bind(HUMAN)
+            .execute(&self.pool)
+            .await?
+            .last_insert_rowid())
+    }
+
     pub async fn attachment(&self, id: i64) -> Result<Attachment> {
         sqlx::query_as("SELECT * FROM attachments WHERE id = ?")
             .bind(id)
@@ -921,8 +949,12 @@ impl Store {
     /// Deletes a task with its criteria, questions, events and attached files; logs it on the project.
     pub async fn delete_task(&self, id: i64, author: &str) -> Result<Task> {
         let task = self.task(id).await?;
-        let paths: Vec<String> =
-            sqlx::query_scalar("SELECT path FROM attachments WHERE task_id = ?").bind(id).fetch_all(&self.pool).await?;
+        let paths: Vec<String> = sqlx::query_scalar(&format!(
+            "SELECT path FROM attachments WHERE task_id = ?1 OR session_id IN (SELECT s.id FROM agent_sessions s WHERE {ONLY_ON_TASK})"
+        ))
+        .bind(id)
+        .fetch_all(&self.pool)
+        .await?;
         // Chats of agents that worked on nothing else go with it.
         sqlx::query(&format!("DELETE FROM agent_sessions WHERE id IN (SELECT s.id FROM agent_sessions s WHERE {ONLY_ON_TASK})")).bind(id).execute(&self.pool).await?;
         sqlx::query("DELETE FROM tasks WHERE id = ?").bind(id).execute(&self.pool).await?;
@@ -938,7 +970,9 @@ impl Store {
     /// Done and cancelled tasks with the space they take on the server, biggest first.
     pub async fn finished_tasks(&self) -> Result<Vec<FinishedTask>> {
         Ok(sqlx::query_as(&format!(
-            "WITH chat AS (SELECT session_id, SUM(OCTET_LENGTH(data)) AS n FROM session_events GROUP BY session_id)
+            "WITH chat AS (SELECT session_id, SUM(n) AS n FROM
+                 (SELECT session_id, OCTET_LENGTH(data) AS n FROM session_events UNION ALL SELECT session_id, size FROM attachments WHERE session_id IS NOT NULL)
+               GROUP BY session_id)
              SELECT t.id, p.slug AS project, t.title, t.status, COALESCE(t.completed_at, t.updated_at) AS finished_at,
                (SELECT COUNT(*) FROM attachments a WHERE a.task_id = t.id) AS files,
                (SELECT COALESCE(SUM(a.size), 0) FROM attachments a WHERE a.task_id = t.id) AS file_bytes,

@@ -446,6 +446,8 @@ const TABLE: &[(&str, &str, &str, &str)] = &[
     ("ws.attached", "Attached to the task ✓", "Priložené k tasku ✓", "Přiloženo k úkolu ✓"),
     ("ws.binary", "Binary file", "Binárny súbor", "Binární soubor"),
     ("ws.close_file", "Close file", "Zavrieť súbor", "Zavřít soubor"),
+    ("ws.image_add", "Add images (or paste with Ctrl+V)", "Pridať obrázky (alebo vlož cez Ctrl+V)", "Přidat obrázky (nebo vlož přes Ctrl+V)"),
+    ("ws.image_remove", "Remove image", "Odstrániť obrázok", "Odstranit obrázek"),
     ("ws.download", "Download", "Stiahnuť", "Stáhnout"),
     ("ws.rendered", "Rendered", "Náhľad", "Náhled"),
     ("ws.source", "Source", "Zdroj", "Zdroj"),

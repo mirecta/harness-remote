@@ -108,6 +108,7 @@ pub async fn serve(store: Store) -> anyhow::Result<()> {
         .route("/p/{slug}/machines/{worker}", get(machine_job))
         .route("/s/{id}", get(agent::session_page))
         .route("/api/sessions/{id}/events", get(agent::session_events))
+        .route("/api/sessions/{id}/images", post(agent::chat_images))
         .route("/api/sessions/{id}/{action}", post(agent::session_action))
         .route("/api/ws/{worker}/{slug}/tree", get(agent::ws_tree))
         .route("/api/ws/{worker}/{slug}/raw", get(agent::ws_raw))

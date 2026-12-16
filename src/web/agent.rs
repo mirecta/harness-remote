@@ -16,7 +16,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use tokio_stream::wrappers::BroadcastStream;
 
-use super::{back, App, R};
+use super::{back, App, Upload, R};
 use crate::hub::default_prompt;
 use crate::i18n::t;
 use crate::worker::worktree_task;
@@ -152,7 +152,7 @@ fn js_strings() -> Value {
         "ws.source", "ws.thinking", "ws.plan", "ws.permission", "ws.status.starting", "ws.status.idle", "ws.status.running", "ws.status.waiting",
         "ws.status.ended", "ws.status.error", "ws.turn_end", "ws.offline", "ws.select_file", "ws.too_large", "ws.truncated",
         "ws.stop_confirm", "ws.whole_diff", "ws.copied", "ws.you", "ws.agent", "ws.copy_path",
-        "ws.send_note", "ws.inbox_waiting", "ws.inbox_hook", "ws.inbox_prompt", "ws.now_on", "ws.ignored", "ws.inbox_delete",
+        "ws.send_note", "ws.inbox_waiting", "ws.inbox_hook", "ws.inbox_prompt", "ws.now_on", "ws.ignored", "ws.inbox_delete", "ws.image_add", "ws.image_remove",
     ];
     let mut m = serde_json::Map::new();
     for k in keys {
@@ -186,6 +186,16 @@ pub async fn session_events(State(app): State<App>, Path(id): Path<String>, Quer
     let mut resp = Sse::new(stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(20))).into_response();
     resp.headers_mut().insert("X-Accel-Buffering", "no".parse().unwrap());
     Ok(resp)
+}
+
+/// POST /api/sessions/{id}/images: images for the next chat message (multipart). The message then names their ids and
+/// the agent looks at them with `view_attachment`, so it works for a busy agent too.
+pub async fn chat_images(State(app): State<App>, Path(id): Path<String>, up: Upload) -> R {
+    let mut ids = Vec::new();
+    for (name, data) in &up.files {
+        ids.push(app.store.save_chat_image(&id, name, data).await?);
+    }
+    Ok(Json(json!({"ids": ids})).into_response())
 }
 
 /// POST /api/sessions/{id}/{action}  (prompt | permission | cancel | stop | mode | model)

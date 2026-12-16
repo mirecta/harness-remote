@@ -759,3 +759,12 @@ header.top .viewer-nav { gap: .7rem; }
   .files { height: auto; grid-template-rows: auto auto; }
   .viewer { max-height: 85dvh; }
 }
+
+/* images in the agent chat */
+.chat-pics { display: flex; flex-wrap: wrap; gap: .5rem; } .chat-pics[hidden] { display: none; }
+.chat-pics.sending { opacity: .5; pointer-events: none; }
+.chat-pic { position: relative; } .chat-pic img { display: block; height: 72px; max-width: 160px; object-fit: cover; border-radius: 8px; border: 1px solid var(--line); }
+.chat-pic button { position: absolute; top: 3px; right: 3px; width: 1.5rem; height: 1.5rem; min-height: 0; padding: 0; justify-content: center; font-size: .7rem; border-radius: 99px; }
+.msg-pics { display: flex; flex-wrap: wrap; gap: .4rem; margin-top: .4rem; } .msg-pics:first-child { margin-top: 0; }
+.msg-pics .thumb img { display: block; max-width: 240px; max-height: 200px; border-radius: 8px; }
+.ws-chat.over { outline: 2px dashed var(--accent); outline-offset: -6px; }

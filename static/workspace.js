@@ -677,6 +677,16 @@
       return card;
     }
 
+    // Images of a message travel as lines naming their ids; the agent opens them with its harnessr tool.
+    const picLine = (id) => `🖼 Image #${id}: look at it with harnessr view_attachment(attachment_id=${id})`;
+    function bubble(text) {
+      const ids = [];
+      const rest = (text || "").replace(/^🖼 Image #(\d+): look at it with harnessr view_attachment\(attachment_id=\1\)$/gm, (_, id) => { ids.push(id); return ""; });
+      if (!ids.length) return h("div", { class: "bubble" }, text);
+      const pics = h("div", { class: "msg-pics" }, ...ids.map((id) => h("a", { class: "thumb", href: "/files/" + id, target: "_blank" }, h("img", { src: "/files/" + id, alt: "#" + id }))));
+      return h("div", { class: "bubble" }, rest.trim() || null, pics);
+    }
+
     function apply(ev) {
       switch (ev.kind) {
         case "inbox": {
@@ -689,7 +699,7 @@
           } }, "✕");
           const el = h("div", { class: "msg user inbox" + (ev.author === "human" ? "" : " from-other") },
             h("div", { class: "who-line" }, "📨 " + (ev.author === "human" ? T("ws.you") : ev.author) + (ev.interrupt ? " · ⏹" : ""), " ", state, del),
-            h("div", { class: "bubble" }, ev.text));
+            bubble(ev.text));
           inboxEls.set(ev.id, { el, state, del });
           add(el);
           break;
@@ -708,7 +718,7 @@
           // Inbox messages handed over as a prompt are already shown as 📨 bubbles.
           if ((ev.text || "").startsWith("📨 ")) break;
           breakText();
-          add(h("div", { class: "msg user" }, h("div", { class: "who-line" }, T("ws.you")), h("div", { class: "bubble" }, ev.text)));
+          add(h("div", { class: "msg user" }, h("div", { class: "who-line" }, T("ws.you")), bubble(ev.text)));
           break;
         case "update": {
           const u = ev.update || {};
@@ -854,9 +864,59 @@
       try { apply(JSON.parse(m.data)); } catch (e) { console.error(e); }
     };
 
+    // Images waiting to be sent with the message: pasted, dropped, or picked with the button.
+    let pics = [];
+    const picsEl = $("#chat-pics"), picFile = $("#ws-pic-file");
+    function showPics() {
+      picsEl.hidden = !pics.length;
+      picsEl.replaceChildren(...pics.map((p) => h("div", { class: "chat-pic" }, h("img", { src: p.url, alt: p.file.name }),
+        h("button", { type: "button", title: T("ws.image_remove"), "aria-label": T("ws.image_remove"), onclick: () => { pics = pics.filter((x) => x !== p); URL.revokeObjectURL(p.url); showPics(); } }, "✕"))));
+    }
+    function addPics(files) {
+      const imgs = [...files].filter((f) => f.type.startsWith("image/") && f.type !== "image/svg+xml");
+      for (const f of imgs) {
+        const ext = f.type.split("/")[1].replace("jpeg", "jpg");
+        const file = /\.\w+$/.test(f.name) ? f : new File([f], `image.${ext}`, { type: f.type });
+        pics.push({ file, url: URL.createObjectURL(file) });
+      }
+      if (imgs.length) { showPics(); promptEl.focus({ preventScroll: true }); }
+      return imgs.length;
+    }
+    // Sends those not sent yet; returns the lines for the message.
+    async function uploadPics(list) {
+      const fresh = list.filter((p) => !p.id);
+      if (fresh.length) {
+        const form = new FormData();
+        fresh.forEach((p) => form.append("files", p.file, p.file.name));
+        const r = await getJSON(`/api/sessions/${SID}/images`, { method: "POST", body: form });
+        fresh.forEach((p, i) => (p.id = r.ids[i]));
+      }
+      return list.map((p) => picLine(p.id)).join("\n");
+    }
+    document.addEventListener("paste", (e) => {
+      // Text pasted elsewhere (file filter, commit message…) is none of the chat's business.
+      if (e.target !== promptEl && e.target.closest && e.target.closest("input, textarea")) return;
+      if (addPics(e.clipboardData.files)) e.preventDefault();
+    });
+    const chatEl = $(".ws-chat"), hasFiles = (e) => [...e.dataTransfer.types].includes("Files");
+    chatEl.addEventListener("dragover", (e) => { if (hasFiles(e)) { e.preventDefault(); chatEl.classList.add("over"); } });
+    chatEl.addEventListener("dragleave", (e) => { if (!chatEl.contains(e.relatedTarget)) chatEl.classList.remove("over"); });
+    chatEl.addEventListener("drop", (e) => { if (hasFiles(e)) { e.preventDefault(); chatEl.classList.remove("over"); addPics(e.dataTransfer.files); } });
+    $("#ws-pic").addEventListener("click", () => picFile.click());
+    picFile.addEventListener("change", () => { addPics(picFile.files); picFile.value = ""; });
+
+    let sending = false;
     $("#composer").addEventListener("submit", async (e) => {
       e.preventDefault();
-      const text = promptEl.value.trim();
+      if (sending) return;
+      const typed = promptEl.value, sent = pics;
+      let text = typed.trim();
+      if (sent.length) {
+        sending = true; picsEl.classList.add("sending");
+        try { text = [text, await uploadPics(sent)].filter(Boolean).join("\n\n"); }
+        catch (err) { add(errBox(err.message)); return; }
+        finally { sending = false; picsEl.classList.remove("sending"); }
+      }
       if (curStatus === "ended" || curStatus === "error") {
         // An ended session cannot continue: start a new one like it and go there.
         const btn = $("#ws-send");
@@ -866,14 +926,14 @@
         return;
       }
       if (!text) return;
-      promptEl.value = "";
+      promptEl.value = ""; pics = pics.filter((p) => !sent.includes(p)); showPics();
       // While the agent works, a message does not interrupt it: it gets it at its next step.
       const interrupt = e.submitter && e.submitter.id === "ws-interrupt";
       try {
         if (curStatus === "running" || interrupt) await postJSON(`/api/sessions/${SID}/inbox`, { text, interrupt });
         else await postJSON(`/api/sessions/${SID}/prompt`, { text });
       }
-      catch (err) { promptEl.value = text; add(errBox(err.message)); }
+      catch (err) { promptEl.value = typed; pics = [...sent, ...pics]; showPics(); add(errBox(err.message)); }
     });
     promptEl.addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); $("#composer").requestSubmit(); } });
     $("#ws-cancel").addEventListener("click", () => postJSON(`/api/sessions/${SID}/cancel`).catch((e) => add(errBox(e.message))));

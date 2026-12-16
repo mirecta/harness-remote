@@ -53,6 +53,7 @@
       <div class="chat-log" id="chat-log"></div>
       <button type="button" class="to-bottom" id="ws-bottom" hidden title="{{ t("ws.to_bottom") }}"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12l7 7 7-7"/></svg></button>
       <form class="composer" id="composer">
+        <div class="chat-pics" id="chat-pics" hidden></div>
         <textarea id="prompt" rows="3" placeholder="{{ t("ws.prompt_ph") }}"></textarea>
         <div class="composer-bar">
           <div class="composer-opts">
@@ -66,6 +67,8 @@
             <span class="muted small" id="ws-usage"></span>
           </div>
           <div class="composer-btns">
+            <button type="button" id="ws-pic" title="{{ t("ws.image_add") }}" aria-label="{{ t("ws.image_add") }}">🖼</button>
+            <input type="file" id="ws-pic-file" accept="image/*" multiple hidden>
             <button type="button" id="ws-cancel">{{ t("ws.cancel") }}</button>
             <button type="submit" id="ws-interrupt" hidden title="{{ t("ws.interrupt_hint") }}">{{ t("ws.interrupt_send") }}</button>
             <button class="primary" type="submit" id="ws-send" title="{{ t("ws.send_note_hint") }}">{{ t("ws.send") }}</button>
