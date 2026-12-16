@@ -8,7 +8,7 @@
   <div class="ws-head">
     <div class="ws-title">
       <a class="muted" href="/p/{{ project.slug }}">{{ project.name }}</a>
-      {% if task %}<span class="muted">/</span> <a href="/t/{{ task.id }}">#{{ task.id }} {{ task.title }}</a>{% endif %}
+      <span id="ws-task"{% if not task %} hidden{% endif %}><span class="muted">/</span> <a href="{% if task %}/t/{{ task.id }}{% endif %}">{% if task %}#{{ task.id }} {{ task.title }}{% endif %}</a></span>
       {% if not session %}<span class="muted">/</span> <strong>{{ t("ws.files") }}</strong>{% endif %}
     </div>
     <div class="ws-meta">

@@ -62,11 +62,9 @@
   </section>
 
   <section id="images">
-    <h3>{{ t("task.images") }} {% if attachments %}<span class="muted small">{{ attachments|length }}</span>{% endif %}</h3>
+    <h3>{{ t("task.images") }} {% if attachments %}<span class="muted small">{{ attachments|length }} · {{ attachments|map(attribute="size")|sum|filesize }}</span>{% endif %}</h3>
     {% if attachments %}<div class="gallery">{% for a in attachments %}
-      <div class="att">{{ m.thumb(a) }}
-        <form method="post" action="/t/{{ task.id }}/files/{{ a.id }}/delete" onsubmit="return confirm('{{ t("task.delete_file") }}')"><button class="att-del" title="{{ t("task.delete_file") }}">✕</button></form>
-      </div>{% endfor %}</div>{% endif %}
+      {{ m.task_file(a) }}{% endfor %}</div>{% endif %}
     <form method="post" action="/t/{{ task.id }}/files" enctype="multipart/form-data" data-autosubmit autocomplete="off" class="stack">
       {{ m.filedrop() }}
       <button class="primary" data-upload-btn hidden>{{ t("task.upload") }}</button>
@@ -100,11 +98,11 @@
           <a class="muted" href="#e{{ e.id }}">{{ e.created_at|ago }}</a>
         </div>
         {% if e.body %}<div class="md">{{ e.body|markdown }}</div>{% endif %}
-        {% if item.files %}<div class="gallery">{% for a in item.files %}{{ m.thumb(a) }}{% endfor %}</div>{% endif %}
+        {% if item.files %}<div class="gallery">{% for a in item.files %}{{ m.task_file(a, e.id) }}{% endfor %}</div>{% endif %}
       </li>
     {% endfor %}
     </ol>
-    {% if loose %}<div class="gallery">{% for a in loose %}{{ m.thumb(a) }}{% endfor %}</div>{% endif %}
+    {% if loose %}<div class="gallery">{% for a in loose %}{{ m.task_file(a) }}{% endfor %}</div>{% endif %}
   </section>
 
   <section>
@@ -119,7 +117,7 @@
 <aside class="task-side">
   <section>
     <div class="row between"><h3>{{ t("sess.title") }}</h3>{{ m.start_form("/t/" ~ task.id ~ "/sessions", start) }}</div>
-    {{ m.sessions_list(sessions) }}
+    {{ m.sessions_list(sessions, task.id) }}
     <a class="small" href="/p/{{ project.slug }}/files">{{ t("sess.files") }}</a>
   </section>
   <section>

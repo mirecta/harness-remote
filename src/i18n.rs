@@ -300,6 +300,8 @@ const TABLE: &[(&str, &str, &str, &str)] = &[
     ("sess.no_workers", "No online machine has this project — run `harnessr init` in its folder on a PC with the worker.", "Žiadny online počítač nemá tento projekt — spusti `harnessr init` v jeho priečinku na PC s workerom.", "Žádný online počítač nemá tento projekt — spusť `harnessr init` v jeho složce na PC s workerem."),
     ("sess.files", "📁 Files", "📁 Súbory", "📁 Soubory"),
     ("sess.none", "No sessions yet.", "Zatiaľ žiadne sessions.", "Zatím žádné sessions."),
+    ("sess.moved", "moved on to", "prešiel na", "přešel na"),
+    ("ws.now_on", "now working on", "teraz pracuje na", "teď pracuje na"),
     ("sess.auto", "autonomous", "autonómne", "autonomní"),
     ("dash.workers", "Machines", "Počítače", "Počítače"),
     ("dash.sessions", "Running agents", "Bežiaci agenti", "Běžící agenti"),

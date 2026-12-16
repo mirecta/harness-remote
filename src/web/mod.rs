@@ -620,9 +620,11 @@ async fn task_delete(State(app): State<App>, Path(id): Path<i64>) -> R {
     back(format!("/p/{}", project.slug))
 }
 
-async fn task_file_delete(State(app): State<App>, Path((id, aid)): Path<(i64, i64)>) -> R {
+async fn task_file_delete(State(app): State<App>, Path((id, aid)): Path<(i64, i64)>, Query(q): Query<HashMap<String, String>>) -> R {
     app.store.delete_attachment(id, aid, HUMAN).await?;
-    back(format!("/t/{id}#images"))
+    // Deleted in the timeline: stay at that entry.
+    let at = q.get("event").and_then(|e| e.parse::<i64>().ok()).map_or("images".to_string(), |e| format!("e{e}"));
+    back(format!("/t/{id}#{at}"))
 }
 
 #[derive(Deserialize)]

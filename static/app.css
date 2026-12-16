@@ -571,10 +571,13 @@ label > input, label > textarea, label > select { font-weight: 400; }
 
 .gallery .att { position: relative; max-width: 100%; }
 .att form { position: absolute; top: 4px; right: 4px; margin: 0; }
-.att-del { padding: .1rem .45rem; font-size: .8rem; line-height: 1.2; border-radius: 999px; background: rgba(0,0,0,.6); color: #fff; border: 0; opacity: 0; transition: opacity .15s; }
+.att-del { padding: .1rem .45rem; font-size: .8rem; line-height: 1.2; border-radius: 999px; background: rgba(0,0,0,.6); color: #fff; border: 0; opacity: .6; transition: opacity .15s; }
 .att:hover .att-del, .att-del:focus { opacity: 1; }
 .att-del:hover { background: var(--c-bad); }
 @media (hover: none) { .att-del { opacity: 1; } }
+/* A plain file has no picture to lay the button over. */
+.att:has(> .file) { display: flex; align-items: center; gap: .3rem; }
+.att:has(> .file) form { position: static; }
 
 .merge-box { border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; background: var(--accent-soft); display: flex; flex-direction: column; gap: 8px; }
 .merge-box p { margin: 0; }

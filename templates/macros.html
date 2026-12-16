@@ -44,6 +44,13 @@
 {% endif %}
 {%- endmacro %}
 
+{# A file of a task with its delete button; `event` = timeline entry to come back to #}
+{% macro task_file(a, event=none) -%}
+<div class="att">{{ thumb(a) }}
+  <form method="post" action="/t/{{ a.task_id }}/files/{{ a.id }}/delete{% if event %}?event={{ event }}{% endif %}" onsubmit="return confirm(this.dataset.ask)" data-ask="{{ t("task.delete_file") }} {{ a.filename }} ({{ a.size|filesize }})"><button class="att-del" title="{{ t("task.delete_file") }} {{ a.size|filesize }}">✕</button></form>
+</div>
+{%- endmacro %}
+
 {% macro filedrop(name="files") -%}
 <label class="drop" data-drop>
   <input type="file" name="{{ name }}" multiple>
@@ -67,10 +74,11 @@
 </div>
 {%- endmacro %}
 
-{% macro sessions_list(sessions) %}
+{% macro sessions_list(sessions, on_task=none) %}
 {% if sessions %}<ul class="sessions">
 {% for s in sessions %}<li><a href="/s/{{ s.id }}">
-  <span class="badge ss-{{ s.status }}">{{ t("ws.status." ~ s.status) }}</span>
+  {% if on_task and s.task_id and s.task_id != on_task %}<span class="badge ss-ended">↪ {{ t("sess.moved") }}</span>
+  {% else %}<span class="badge ss-{{ s.status }}">{{ t("ws.status." ~ s.status) }}</span>{% endif %}
   <span class="sess-title clip">{{ s.title }}</span>
   <span class="sess-meta muted small">{{ s.worker }}{% if s.auto %} ⚡{% endif %} · {{ s.updated_at|ago }}</span>
 </a></li>{% endfor %}

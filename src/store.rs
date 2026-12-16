@@ -80,6 +80,10 @@ pub struct Store {
     pub cfg: Config,
 }
 
+pub fn session_title(task: &Task) -> String {
+    format!("#{} {}", task.id, task.title)
+}
+
 impl Store {
     pub async fn open(cfg: Config) -> Result<Self> {
         std::fs::create_dir_all(cfg.files_dir())
@@ -158,7 +162,14 @@ impl Store {
     pub async fn change_marker(&self, task: Option<i64>, project: Option<&str>) -> Result<String> {
         if let Some(t) = task {
             let e: i64 = sqlx::query_scalar("SELECT COALESCE(MAX(id), 0) FROM events WHERE task_id = ?").bind(t).fetch_one(&self.pool).await?;
-            return Ok(format!("t{e}"));
+            let s: String = sqlx::query_scalar(
+                "SELECT COALESCE(GROUP_CONCAT(id || status || COALESCE(task_id, ''), ','), '') FROM (SELECT id, status, task_id FROM agent_sessions
+                 WHERE id IN (SELECT session_id FROM session_tasks WHERE task_id = ?) ORDER BY id)",
+            )
+            .bind(t)
+            .fetch_one(&self.pool)
+            .await?;
+            return Ok(format!("t{e}|{s}"));
         }
         if let Some(slug) = project {
             let p = self.project(slug).await?;
@@ -167,7 +178,7 @@ impl Store {
                 .fetch_one(&self.pool)
                 .await?;
             let s: String = sqlx::query_scalar(
-                "SELECT COALESCE(GROUP_CONCAT(id || status, ','), '') FROM (SELECT id, status FROM agent_sessions WHERE project_id = ? AND status NOT IN ('ended','error') ORDER BY id)",
+                "SELECT COALESCE(GROUP_CONCAT(id || status || COALESCE(task_id, ''), ','), '') FROM (SELECT id, status, task_id FROM agent_sessions WHERE project_id = ? AND status NOT IN ('ended','error') ORDER BY id)",
             )
             .bind(p.id)
             .fetch_one(&self.pool)
@@ -648,7 +659,7 @@ impl Store {
     pub async fn autopilot_candidates(&self, project_id: i64) -> Result<Vec<i64>> {
         Ok(sqlx::query_scalar(&format!(
             "SELECT id FROM tasks WHERE project_id = ? AND status = 'todo' AND {DEPS_DONE}
-               AND (SELECT COUNT(*) FROM agent_sessions s WHERE s.task_id = tasks.id AND s.started_by = 'autopilot'
+               AND (SELECT COUNT(*) FROM agent_sessions s JOIN session_tasks st ON st.session_id = s.id WHERE st.task_id = tasks.id AND s.started_by = 'autopilot'
                       AND s.created_at >= COALESCE((SELECT MAX(e.created_at) FROM events e WHERE e.task_id = tasks.id AND e.author = 'human'), '')) < 2
              ORDER BY rank, id"
         ))
@@ -1184,7 +1195,28 @@ impl Store {
             .bind(started_by)
             .execute(&self.pool)
             .await?;
+        if let Some(t) = task_id {
+            self.link_session_task(id, t).await?;
+        }
         self.agent_session(id).await
+    }
+
+    async fn link_session_task(&self, session: &str, task: i64) -> Result<()> {
+        sqlx::query("INSERT OR IGNORE INTO session_tasks (session_id, task_id) VALUES (?,?)").bind(session).bind(task).execute(&self.pool).await?;
+        Ok(())
+    }
+
+    /// The session's agent went on to another task. The session stays listed on the earlier ones too.
+    pub async fn move_agent_session(&self, id: &str, task: &Task) -> Result<()> {
+        self.link_session_task(id, task.id).await?;
+        sqlx::query("UPDATE agent_sessions SET task_id = ?, title = ?, updated_at = ? WHERE id = ?")
+            .bind(task.id)
+            .bind(session_title(task))
+            .bind(now())
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
     }
 
     // ----------------------------------------------------------------- inbox
@@ -1313,16 +1345,27 @@ impl Store {
         Ok(())
     }
 
+    /// Live sessions first. With `task_id`: every session that has worked on the task, those on it right now first.
     pub async fn agent_sessions(&self, project_id: Option<i64>, task_id: Option<i64>, limit: i64) -> Result<Vec<AgentSession>> {
         Ok(sqlx::query_as(
-            "SELECT * FROM agent_sessions WHERE (?1 IS NULL OR project_id = ?1) AND (?2 IS NULL OR task_id = ?2)
-             ORDER BY CASE WHEN status IN ('ended','error') THEN 1 ELSE 0 END, created_at DESC LIMIT ?3",
+            "SELECT * FROM agent_sessions WHERE (?1 IS NULL OR project_id = ?1) AND (?2 IS NULL OR id IN (SELECT session_id FROM session_tasks WHERE task_id = ?2))
+             ORDER BY CASE WHEN status IN ('ended','error') THEN 1 ELSE 0 END, CASE WHEN ?2 IS NULL OR task_id = ?2 THEN 0 ELSE 1 END, created_at DESC LIMIT ?3",
         )
         .bind(project_id)
         .bind(task_id)
         .bind(limit)
         .fetch_all(&self.pool)
         .await?)
+    }
+
+    /// Live sessions to tell about a task: those on it now, or else those that worked on it and have since moved on.
+    pub async fn live_sessions_for_task(&self, task_id: i64) -> Result<Vec<AgentSession>> {
+        let mut live = self.agent_sessions(None, Some(task_id), 20).await?;
+        live.retain(|s| !matches!(s.status.as_str(), "ended" | "error"));
+        if live.iter().any(|s| s.task_id == Some(task_id)) {
+            live.retain(|s| s.task_id == Some(task_id));
+        }
+        Ok(live)
     }
 
     pub async fn live_agent_sessions(&self, worker: Option<&str>) -> Result<Vec<AgentSession>> {

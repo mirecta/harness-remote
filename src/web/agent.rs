@@ -41,7 +41,7 @@ pub async fn start_task_session(State(app): State<App>, Path(id): Path<i64>, For
     let task = app.store.task(id).await?;
     let project = app.store.project_by_id(task.project_id).await?;
     let mode = if f.mode.is_empty() { "default" } else { &f.mode };
-    let s = app.hub.start_session(&f.worker, &project.slug, Some(&task), mode, &f.model, f.worktree.is_some(), &f.prompt, false, "agent", "human").await?;
+    let s = app.hub.start_session(&f.worker, &project.slug, Some(&task), mode, &f.model, f.worktree.is_some().then_some(task.id), &f.prompt, false, "agent", "human").await?;
     back(format!("/s/{}", s.id))
 }
 
@@ -52,7 +52,7 @@ pub async fn start_project_session(State(app): State<App>, Path(slug): Path<Stri
     } else {
         ("agent", f.prompt.clone())
     };
-    let s = app.hub.start_session(&f.worker, &slug, None, mode, &f.model, false, &prompt, false, role, "human").await?;
+    let s = app.hub.start_session(&f.worker, &slug, None, mode, &f.model, None, &prompt, false, role, "human").await?;
     back(format!("/s/{}", s.id))
 }
 
@@ -83,9 +83,9 @@ pub async fn session_page(State(app): State<App>, Path(id): Path<String>) -> R {
     let root = if !matches!(s.status.as_str(), "ended" | "error") {
         format!("session:{}", s.id)
     } else {
-        match s.task_id {
-            Some(t) if s.cwd.ends_with(&format!("task-{t}")) => format!("worktree:{t}"),
-            _ => "repo".into(),
+        match worktree_task(&s.cwd) {
+            Some(t) => format!("worktree:{t}"),
+            None => "repo".into(),
         }
     };
     app.page(
@@ -93,6 +93,11 @@ pub async fn session_page(State(app): State<App>, Path(id): Path<String>) -> R {
         context! { session => s, project, task, worker => s.worker, root, online,
                    i18n => js_strings() },
     )
+}
+
+/// The task a worktree folder (…/<project>/task-<id>) was made for.
+fn worktree_task(cwd: &str) -> Option<i64> {
+    cwd.rsplit('/').next()?.strip_prefix("task-")?.parse().ok()
 }
 
 /// Repository browser without an agent.
@@ -116,7 +121,7 @@ fn js_strings() -> Value {
         "ws.source", "ws.thinking", "ws.plan", "ws.permission", "ws.status.starting", "ws.status.idle", "ws.status.running",
         "ws.status.ended", "ws.status.error", "ws.turn_end", "ws.offline", "ws.select_file", "ws.too_large", "ws.truncated",
         "ws.stop_confirm", "ws.whole_diff", "ws.copied", "ws.you", "ws.agent", "ws.copy_path",
-        "ws.send_note", "ws.inbox_waiting", "ws.inbox_hook", "ws.inbox_prompt",
+        "ws.send_note", "ws.inbox_waiting", "ws.inbox_hook", "ws.inbox_prompt", "ws.now_on",
     ];
     let mut m = serde_json::Map::new();
     for k in keys {
@@ -171,7 +176,7 @@ pub async fn session_action(State(app): State<App>, Path((id, action)): Path<(St
         // Someone already started a new one on this task (another tab, a dispatcher): go there instead.
         if let Some(t) = s.task_id {
             let live = app.store.agent_sessions(None, Some(t), 20).await?;
-            if let Some(l) = live.iter().find(|l| !matches!(l.status.as_str(), "ended" | "error") && l.role == s.role) {
+            if let Some(l) = live.iter().find(|l| !matches!(l.status.as_str(), "ended" | "error") && l.role == s.role && l.task_id == Some(t)) {
                 return Ok(Json(json!({"id": l.id})).into_response());
             }
         }
@@ -188,7 +193,8 @@ pub async fn session_action(State(app): State<App>, Path((id, action)): Path<(St
         } else {
             text
         };
-        let worktree = s.cwd.contains("/harnessr-worktrees/");
+        // The same folder, even when the agent moved on to another task in it: its work may not be committed yet.
+        let worktree = worktree_task(&s.cwd);
         let mode = body["mode"].as_str().filter(|m| !m.is_empty()).unwrap_or(if s.mode.is_empty() { "default" } else { &s.mode });
         let model = body["model"].as_str().unwrap_or("");
         let new = app

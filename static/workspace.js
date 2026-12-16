@@ -3,7 +3,8 @@
   const ws = document.querySelector("[data-ws]");
   if (!ws) return;
   const T = (k) => (window.I18N && window.I18N[k]) || k;
-  const W = ws.dataset.worker, P = ws.dataset.project, SID = ws.dataset.session, TASK = ws.dataset.task;
+  const W = ws.dataset.worker, P = ws.dataset.project, SID = ws.dataset.session;
+  let TASK = ws.dataset.task;
   const ROOT = ws.dataset.root;
   const $ = (s, r = document) => r.querySelector(s);
 
@@ -711,6 +712,14 @@
           if (ev.status === "idle" && !treeLoaded) { treeLoaded = true; loadTree(); loadStatus(); }
           if (ev.error) add(errBox(ev.error));
           break;
+        case "task": {
+          // The agent claimed another task: this session now belongs to it.
+          breakText();
+          add(h("div", { class: "turn-end" }, `↪ ${T("ws.now_on")} `, h("a", { href: `/t/${ev.task_id}` }, ev.title)));
+          const el = $("#ws-task"), a = el.querySelector("a");
+          el.hidden = false; a.href = `/t/${ev.task_id}`; a.textContent = ev.title; TASK = String(ev.task_id);
+          break;
+        }
         case "turn_end":
           breakText();
           add(h("div", { class: "turn-end" }, `— ${T("ws.turn_end")}` + (ev.stopReason && ev.stopReason !== "end_turn" ? ` (${ev.stopReason})` : "") + " —"));

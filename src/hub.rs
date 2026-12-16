@@ -395,6 +395,11 @@ impl Hub {
             "update" if ev["update"]["sessionUpdate"] == "current_mode_update" => {
                 let _ = self.store.update_agent_session(session, None, None, None, ev["update"]["currentModeId"].as_str(), None).await;
             }
+            "update" => {
+                if let Some(id) = claimed_task(&ev["update"]) {
+                    self.follow_claim(session, id).await;
+                }
+            }
             _ => {}
         }
         let sender = self.inner.lock().unwrap().sessions.get(session).cloned();
@@ -428,6 +433,28 @@ impl Hub {
         }
     }
 
+    /// The session's agent claimed a task: if it is another one than before, the session moves to it.
+    async fn follow_claim(self: &Arc<Self>, session: &str, task_id: i64) {
+        let (Ok(s), Ok(task)) = (self.store.agent_session(session).await, self.store.task(task_id).await) else { return };
+        // Trust the board, not the transcript: the claim must really be held by this machine.
+        let held = task.status == "in_progress" && task.assignee.as_deref() == Some(s.worker.as_str());
+        if s.task_id == Some(task_id) || s.project_id != task.project_id || s.role == "dispatcher" || !held {
+            return;
+        }
+        if let Err(e) = self.store.move_agent_session(session, &task).await {
+            tracing::warn!("session {session} to #{task_id}: {e:#}");
+            return;
+        }
+        let ev = json!({"kind": "task", "task_id": task.id, "title": crate::store::session_title(&task)});
+        if let Ok(seq) = self.store.add_session_event(session, &ev).await {
+            if let Some(tx) = self.inner.lock().unwrap().sessions.get(session).cloned() {
+                let _ = tx.send((seq, ev.to_string()));
+            }
+        }
+    }
+
+    /// `worktree` = the task whose worktree to work in (normally `task` itself); None = the main checkout.
+    #[allow(clippy::too_many_arguments)]
     pub async fn start_session(
         self: &Arc<Self>,
         worker: &str,
@@ -435,7 +462,7 @@ impl Hub {
         task: Option<&Task>,
         mode: &str,
         model: &str,
-        worktree: bool,
+        worktree: Option<i64>,
         prompt: &str,
         auto: bool,
         role: &str,
@@ -449,7 +476,7 @@ impl Hub {
         }
         let project = self.store.project(slug).await?;
         let id = uuid::Uuid::new_v4().to_string();
-        let title = task.map(|t| format!("#{} {}", t.id, t.title)).unwrap_or_else(|| project.name.clone());
+        let title = task.map(crate::store::session_title).unwrap_or_else(|| project.name.clone());
         let title = if role == "dispatcher" { format!("🧭 {title}") } else { title };
         let sess = self.store.create_agent_session(&id, worker, project.id, task.map(|t| t.id), &title, mode, auto, role, started_by).await?;
         if role == "dispatcher" {
@@ -459,9 +486,10 @@ impl Hub {
         let params = json!({
             "session_id": id,
             "project": slug,
-            "task_id": task.map(|t| t.id),
+            // The worker only uses it to find the worktree.
+            "task_id": worktree.or(task.map(|t| t.id)),
             "branch": task.map(|t| crate::mcp::branch_name(t.id, &t.title)),
-            "worktree": worktree && task.is_some(),
+            "worktree": worktree.is_some(),
             "mode": mode,
             "model": model,
             "prompt": prompt,
@@ -489,8 +517,8 @@ impl Hub {
 
     /// A question was answered on the web: pass the answer to live sessions working on the task.
     pub async fn on_answer(&self, task_id: i64, question: &str, answer: &str) {
-        let Ok(sessions) = self.store.agent_sessions(None, Some(task_id), 20).await else { return };
-        for s in sessions.into_iter().filter(|s| !matches!(s.status.as_str(), "ended" | "error")) {
+        let Ok(sessions) = self.store.live_sessions_for_task(task_id).await else { return };
+        for s in sessions {
             let text = format!("The human answered your question on task #{task_id}.\n\nQ: {question}\nA: {answer}\n\nContinue.");
             let _ = self.send_to_session(&s.id, "human", &text, false).await;
         }
@@ -520,10 +548,7 @@ impl Hub {
     /// A human commented on a task: tell whoever works on it, without interrupting.
     pub async fn on_task_comment(&self, task: &Task, author: &str, text: &str) {
         let text = format!("Comment on task #{} from {author}:\n{text}", task.id);
-        let live: Vec<AgentSession> = match self.store.agent_sessions(None, Some(task.id), 20).await {
-            Ok(v) => v.into_iter().filter(|s| !matches!(s.status.as_str(), "ended" | "error")).collect(),
-            Err(_) => return,
-        };
+        let Ok(live) = self.store.live_sessions_for_task(task.id).await else { return };
         let mut sent = false;
         for s in &live {
             sent |= self.send_to_session(&s.id, author, &text, false).await.is_ok();
@@ -591,7 +616,7 @@ impl Hub {
                 let mode = a["mode"].as_str().filter(|m| !m.is_empty()).unwrap_or("bypassPermissions");
                 let model = a["model"].as_str().unwrap_or("");
                 let worktree = a["worktree"].as_bool().unwrap_or(true);
-                let s = self.start_session(&worker, slug, task.as_ref(), mode, model, worktree, &prompt, false, "agent", agent).await?;
+                let s = self.start_session(&worker, slug, task.as_ref(), mode, model, task.as_ref().filter(|_| worktree).map(|t| t.id), &prompt, false, "agent", agent).await?;
                 Ok(json!({"session_id": s.id, "machine": worker, "title": s.title, "url": url(&s.id)}))
             }
             "agents" => {
@@ -632,9 +657,7 @@ impl Hub {
                     return self.send_to_session(id, agent, text, interrupt).await;
                 }
                 let task_id = a["task_id"].as_i64().ok_or_else(|| anyhow!("session_id or task_id is required"))?;
-                let live: Vec<AgentSession> =
-                    self.store.agent_sessions(None, Some(task_id), 20).await?.into_iter().filter(|s| !matches!(s.status.as_str(), "ended" | "error")).collect();
-                if let Some(s) = live.first() {
+                if let Some(s) = self.store.live_sessions_for_task(task_id).await?.first() {
                     return self.send_to_session(&s.id, agent, text, interrupt).await;
                 }
                 let m = self.store.inbox_add(None, Some(task_id), agent, text).await?;
@@ -694,7 +717,7 @@ impl Hub {
                 let Ok(project) = self.store.project(&slug).await else { continue };
                 if let Some(task) = self.store.claim_next(&project, &worker, true).await? {
                     let prompt = auto_prompt(&task, &slug);
-                    match self.start_session(&worker, &slug, Some(&task), "acceptEdits", "", true, &prompt, true, "agent", "auto").await {
+                    match self.start_session(&worker, &slug, Some(&task), "acceptEdits", "", Some(task.id), &prompt, true, "agent", "auto").await {
                         Ok(s) => tracing::info!("auto session {} on {worker} for #{}", s.id, task.id),
                         Err(e) => {
                             let _ = self.store.release(task.id, &worker, &format!("could not start agent: {e:#}")).await;
@@ -722,7 +745,7 @@ impl Hub {
                 let Ok(worker) = self.pick_worker(&project.slug).await else { break };
                 let Ok(task) = self.store.claim(task_id, &worker).await else { continue };
                 let prompt = auto_prompt(&task, &project.slug);
-                match self.start_session(&worker, &project.slug, Some(&task), "bypassPermissions", "", true, &prompt, true, "agent", "autopilot").await {
+                match self.start_session(&worker, &project.slug, Some(&task), "bypassPermissions", "", Some(task.id), &prompt, true, "agent", "autopilot").await {
                     Ok(s) => {
                         tracing::info!("autopilot: #{} on {worker} ({})", task.id, s.id);
                         free -= 1;
@@ -786,6 +809,35 @@ fn event_line(e: &crate::model::Event) -> String {
     let task = e.task_id.map(|t| format!("#{t} ")).unwrap_or_default();
     let body: String = e.body.chars().take(400).collect();
     format!("- [{}] {task}{} ({}): {}", e.created_at, e.kind, e.author, body.replace('\n', " ⏎ "))
+}
+
+/// Task id from the result of a successful harnessr claim_task / claim_next call in an ACP update.
+fn claimed_task(update: &Value) -> Option<i64> {
+    let tool = update["_meta"]["claudeCode"]["toolName"].as_str()?;
+    if !tool.starts_with("mcp__harnessr") || !(tool.ends_with("__claim_task") || tool.ends_with("__claim_next")) {
+        return None;
+    }
+    let text = update["content"][0]["content"]["text"].as_str().or_else(|| update["_meta"]["claudeCode"]["toolResponse"][0]["text"].as_str())?;
+    // Not parsed as JSON: messages for the agent may come before it and long results are cut.
+    let rest = text.split_once("\"claimed\":")?.1.trim_start();
+    rest[..rest.find(|c: char| !c.is_ascii_digit()).unwrap_or(rest.len())].parse().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn claims_in_transcript() {
+        let up = |tool: &str, text: &str| json!({"_meta": {"claudeCode": {"toolName": tool}}, "content": [{"type": "content", "content": {"type": "text", "text": text}}]});
+        assert_eq!(claimed_task(&up("mcp__harnessr__claim_task", "{\n  \"claimed\": 16,\n  \"lease")), Some(16));
+        assert_eq!(claimed_task(&up("mcp__harnessr__claim_next", "📨 hi\n{\"claimed\":7}")), Some(7));
+        assert_eq!(claimed_task(&up("mcp__harnessr__claim_task", "Error: task #16 is waiting")), None);
+        assert_eq!(claimed_task(&up("Bash", "{\"claimed\": 16}")), None);
+        assert_eq!(claimed_task(&json!({"_meta": {"claudeCode": {"toolName": "mcp__harnessr__claim_task"}}, "rawInput": {"task_id": 16}})), None);
+        let raw = json!({"_meta": {"claudeCode": {"toolName": "mcp__harnessr__claim_task", "toolResponse": [{"text": "{\"claimed\": 16}"}]}}});
+        assert_eq!(claimed_task(&raw), Some(16));
+    }
 }
 
 /// Readable tail of a session transcript: agent text, tool calls, prompts, inbox messages.
