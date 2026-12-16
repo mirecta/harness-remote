@@ -207,6 +207,8 @@ const TABLE: &[(&str, &str, &str, &str)] = &[
     ("board.project", "⚙ Project", "⚙ Projekt", "⚙ Projekt"),
     ("board.repo_url", "Repo URL", "Repo URL", "Repo URL"),
     ("board.archived", "Archived", "Archivovaný", "Archivovaný"),
+    ("board.memory_short", "Memory", "Pamäť", "Paměť"),
+    ("board.more", "More", "Viac", "Více"),
     ("board.new_task", "+ New task", "+ Nový task", "+ Nový úkol"),
     ("board.title_ph", "What needs to be done", "Čo treba spraviť", "Co je potřeba udělat"),
     ("board.desc_ph", "Description, context, links… (markdown)", "Popis, kontext, odkazy… (markdown)", "Popis, kontext, odkazy… (markdown)"),

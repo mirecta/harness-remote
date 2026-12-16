@@ -3,19 +3,21 @@
 {% block title %}{{ project.name }} · harnessr{% endblock %}
 {% block main_class %}wide{% endblock %}
 {% block content %}
-<div class="row between head">
+<div class="row between head board-head">
   <div>
     <h1>{{ project.name }} <span class="muted small">{{ project.slug }}</span></h1>
-    <div class="row small">
-      <span>{{ done }}/{{ counted }} {{ t("common.done_of") }}</span>
+    <div class="row small board-links">
+      <span class="board-done">{{ done }}/{{ counted }} {{ t("common.done_of") }}</span>
       <div class="bar inline"><span style="width: {% if counted > 0 %}{{ (100 * done / counted)|int }}{% else %}0{% endif %}%"></span></div>
-      <a href="/p/{{ project.slug }}/memory">{{ t("board.memory") }}</a>
+      <a href="/p/{{ project.slug }}/memory"><span class="wide-only">{{ t("board.memory") }}</span><span class="phone-only">🧠 {{ t("board.memory_short") }}</span></a>
       <a href="/activity?project={{ project.slug }}">{{ t("board.activity") }}</a>
       {% if project.repo_url %}<a href="{{ project.repo_url }}" target="_blank">⎇ Repo</a>{% endif %}
       <a href="/p/{{ project.slug }}/files">{{ t("sess.files") }}</a>
     </div>
   </div>
-  <div class="row">
+  <div class="row board-acts">
+    <button type="button" class="more{% if project.autopilot %} on{% endif %}" aria-expanded="false" aria-label="{{ t("board.more") }}" title="{{ t("board.more") }}" onclick="this.setAttribute('aria-expanded', this.parentElement.classList.toggle('open'))">{% if project.autopilot %}🤖 {% endif %}⋯</button>
+    <div class="board-tools">
     <details class="pop right autopilot{% if project.autopilot %} on{% endif %}">
       <summary class="btn{% if project.autopilot %} primary{% endif %}">🤖 {{ t("auto.title") }}: {% if project.autopilot %}{{ t("auto.on") }} · {{ project.autopilot_max }}{% else %}{{ t("auto.off") }}{% endif %}</summary>
       <form method="post" action="/p/{{ project.slug }}/autopilot" class="pop-body stack wide-form">
@@ -29,7 +31,6 @@
         {% endif %}
       </form>
     </details>
-    {{ m.start_form("/p/" ~ project.slug ~ "/sessions", start) }}
     <form method="post" action="/p/{{ project.slug }}/sort" class="inline" onsubmit="return confirm('{{ t("board.sort_confirm") }}')"><button>{{ t("board.sort_prio") }}</button></form>
     <details class="pop right"><summary class="btn">{{ t("mach.title") }}</summary>
       <div class="pop-body stack machines" data-slug="{{ project.slug }}" data-running="{{ t("mach.running") }}" data-done="{{ t("mach.done") }}" data-reload="{{ t("mach.reload") }}">
@@ -66,7 +67,9 @@
         <button class="primary">{{ t("common.save") }}</button>
       </form>
     </details>
-    <details class="pop right"><summary class="btn primary">{{ t("board.new_task") }}</summary>
+    </div>
+    {{ m.start_form("/p/" ~ project.slug ~ "/sessions", start) }}
+    <details class="pop right new-task"><summary class="btn primary">{{ t("board.new_task") }}</summary>
       <form method="post" action="/p/{{ project.slug }}/tasks" enctype="multipart/form-data" class="stack wide-form">
         <input name="title" placeholder="{{ t("board.title_ph") }}" required autofocus>
         <textarea name="description" rows="6" placeholder="{{ t("board.desc_ph") }}"></textarea>

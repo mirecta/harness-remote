@@ -712,3 +712,25 @@ header.top .bell { order: 1; } header.top .after-bell { order: 2; }
   .card-del { opacity: 1; height: 2rem; padding: 0 .7rem; margin-top: -.35rem; margin-bottom: -.35rem; }
 }
 @media (max-width: 900px) { .to-side { display: inline-flex; } .task-side { scroll-margin-top: 70px; } }
+
+/* board header: on phones two main buttons, the rest behind ⋯ */
+.board-tools { display: contents; }
+.board-acts .more, .phone-only { display: none; }
+@media (max-width: 640px) {
+  .board-head { gap: .7rem; } .board-head > div { width: 100%; min-width: 0; }
+  .board-head h1 { margin: 0 0 .3rem; } .board-head h1 .muted, .board-hint { display: none; }
+  .wide-only { display: none; } .phone-only { display: inline; }
+  .board-links { gap: .35rem 1.1rem; white-space: nowrap; }
+  .board-links .bar { flex: 1 1 calc(100% - 7rem); margin: 0; }
+  .board-acts { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; gap: .5rem; }
+  .board-acts > details > summary, .board-tools > details > summary, .board-tools form.inline > button { width: 100%; justify-content: center; padding-left: .5rem; padding-right: .5rem; white-space: nowrap; }
+  .board-acts > .new-task { order: 1; } .board-acts > .start-agent { order: 2; }
+  .board-acts .more { display: inline-flex; align-items: center; justify-content: center; order: 3; min-width: 2.9rem; font-size: 1.05rem; }
+  .board-acts .more.on { border-color: var(--accent); }
+  .board-tools { display: none; order: 4; grid-column: 1 / -1; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .5rem; }
+  .board-acts.open .board-tools { display: grid; }
+  .board-acts.open .more { background: var(--bg-hover); }
+  .board-tools > details > .btn, .board-tools form.inline > button { font-size: .8rem; overflow: hidden; }
+  .board-acts > details > summary { font-size: .88rem; overflow: hidden; }
+  .board-acts .more { padding: 0 .6rem; align-self: stretch; height: auto; }
+}
