@@ -8,6 +8,7 @@
   <div class="row">
     {{ m.status(task.status) }}
     <button type="button" onclick="const d=document.getElementById('task-edit'); d.open=!d.open; if(d.open) d.querySelector('input[name=title]').focus()">{{ t("task.edit") }}</button>
+    <a class="btn to-side" href="#task-side">⚙ {{ t("task.to_side") }} ↓</a>
   </div>
 </div>
 
@@ -115,7 +116,7 @@
   </section>
 </div>
 
-<aside class="task-side">
+<aside class="task-side" id="task-side">
   <section>
     <div class="row between"><h3>{{ t("sess.title") }}</h3>{{ m.start_form("/t/" ~ task.id ~ "/sessions", start) }}</div>
     {{ m.sessions_list(sessions, task.id) }}

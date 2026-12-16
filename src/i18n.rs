@@ -250,6 +250,7 @@ const TABLE: &[(&str, &str, &str, &str)] = &[
     ("task.question_from", "❓ Question from", "❓ Otázka od", "❓ Otázka od"),
     ("task.no_description", "No description.", "Bez popisu.", "Bez popisu."),
     ("task.criteria", "Acceptance criteria", "Akceptačné kritériá", "Akceptační kritéria"),
+    ("task.to_side", "Status and agent", "Stav a agent", "Stav a agent"),
     ("task.delete_criterion", "Delete criterion?", "Zmazať kritérium?", "Smazat kritérium?"),
     ("task.add_criterion_ph", "Add criterion…", "Pridať kritérium…", "Přidat kritérium…"),
     ("task.timeline", "Timeline", "Timeline", "Timeline"),

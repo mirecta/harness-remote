@@ -446,3 +446,24 @@ document.querySelectorAll("form.machine-add").forEach((form) => {
   setInterval(() => { if (document.visibilityState === "visible") load(); }, 10000);
   document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") load(); });
 })();
+
+// Small screens: links behind ☰; a tap outside closes an open panel.
+(() => {
+  const btn = document.getElementById("nav-toggle");
+  if (!btn) return;
+  const nav = btn.closest("nav");
+  const set = (on) => { nav.classList.toggle("open", on); btn.setAttribute("aria-expanded", on); };
+  btn.addEventListener("click", () => { set(!nav.classList.contains("open")); document.getElementById("bell").open = false; });
+  document.addEventListener("click", (e) => {
+    if (!e.target.isConnected) return;
+    if (!nav.contains(e.target) || e.target.closest(".bell")) set(false);
+  });
+  // Only closes the panel: what is under the finger is not opened.
+  document.addEventListener("click", (e) => {
+    if (!matchMedia("(max-width: 1000px)").matches || !e.target.isConnected) return;
+    const open = [...document.querySelectorAll("details.pop[open]")];
+    if (!open.length || open.some((d) => d.contains(e.target))) return;
+    open.forEach((d) => (d.open = false));
+    if (!e.target.closest("summary, #nav-toggle")) { e.preventDefault(); e.stopPropagation(); }
+  }, true);
+})();

@@ -16,11 +16,11 @@
   <form method="post" action="/storage/tasks" id="stor-tasks">
     <input type="hidden" name="project" value="{{ project }}"><input type="hidden" name="days" value="{{ days }}">
     <div class="stor-scroll"><table class="stor">
-      <thead><tr><th><input type="checkbox" data-all aria-label="{{ t("stor.all") }}"></th><th>Task</th><th>{{ t("stor.finished") }}</th><th class="num">{{ t("stor.files") }}</th><th class="num">{{ t("stor.chats") }}</th></tr></thead>
+      <thead><tr><th><input type="checkbox" data-all aria-label="{{ t("stor.all") }}"></th><th>Task</th><th class="col-when">{{ t("stor.finished") }}</th><th class="num">{{ t("stor.files") }}</th><th class="num">{{ t("stor.chats") }}</th></tr></thead>
       <tbody>{% for x in tasks %}
         <tr><td><input type="checkbox" name="id" value="{{ x.id }}" data-size="{{ x.file_bytes }}" data-chat="{{ x.chat_bytes }}" aria-label="#{{ x.id }}"></td>
           <td><a href="/t/{{ x.id }}">#{{ x.id }} {{ x.title }}</a>{% if x.status == "cancelled" %} <span class="badge st-cancelled">{{ t("st.cancelled") }}</span>{% endif %}<div class="small muted">{{ x.project }}</div></td>
-          <td class="small muted">{{ x.finished_at|ago }}</td>
+          <td class="small muted col-when">{{ x.finished_at|ago }}</td>
           <td class="num">{% if x.files %}{{ x.file_bytes|filesize }}<div class="small muted">{{ x.files }}×</div>{% else %}–{% endif %}</td>
           <td class="num">{% if x.chat_bytes %}{{ x.chat_bytes|filesize }}{% else %}–{% endif %}</td></tr>
       {% endfor %}</tbody>
