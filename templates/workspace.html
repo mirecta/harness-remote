@@ -54,18 +54,18 @@
       <button type="button" class="to-bottom" id="ws-bottom" hidden title="{{ t("ws.to_bottom") }}"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12l7 7 7-7"/></svg></button>
       <form class="composer" id="composer">
         <textarea id="prompt" rows="3" placeholder="{{ t("ws.prompt_ph") }}"></textarea>
-        <div class="row between">
-          <div class="row composer-opts">
+        <div class="composer-bar">
+          <div class="composer-opts">
             <select id="ws-mode" title="{{ t("sess.mode") }}">
               {% for md in ["default", "acceptEdits", "plan", "dontAsk", "bypassPermissions"] %}
               <option value="{{ md }}" {% if md == session.mode %}selected{% endif %}>{{ t("mode." ~ md) }}</option>
               {% endfor %}
             </select>
             <select id="ws-model" title="{{ t("sess.model") }}" hidden></select>
-            <span class="row" id="ws-config"></span>
+            <span id="ws-config"></span>
             <span class="muted small" id="ws-usage"></span>
           </div>
-          <div class="row">
+          <div class="composer-btns">
             <button type="button" id="ws-cancel">{{ t("ws.cancel") }}</button>
             <button type="submit" id="ws-interrupt" hidden title="{{ t("ws.interrupt_hint") }}">{{ t("ws.interrupt_send") }}</button>
             <button class="primary" type="submit" id="ws-send" title="{{ t("ws.send_note_hint") }}">{{ t("ws.send") }}</button>

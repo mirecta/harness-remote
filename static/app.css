@@ -399,8 +399,17 @@ main.ws-main { max-width: none; padding: 0; }
 .to-bottom svg { display: block; }
 .to-bottom:hover { background: var(--accent-strong); }
 .composer { border-top: 1px solid var(--line); padding: .7rem .9rem; background: var(--bg-elev); display: flex; flex-direction: column; gap: .5rem; }
-.composer-opts { flex-wrap: wrap; }
-.composer-opts select { padding: .3rem .5rem; font-size: .84rem; }
+.composer-bar { display: flex; flex-wrap: wrap; align-items: center; gap: .45rem .8rem; }
+.composer-opts { display: flex; flex-wrap: wrap; align-items: center; gap: .15rem; }
+.composer-opts #ws-config { display: contents; }
+/* Quiet pickers, only as wide as what is chosen (not as the longest option). */
+.composer-opts select { field-sizing: content; width: auto; max-width: 13rem; padding: .2rem .35rem; font-size: .78rem; color: var(--muted);
+  background-color: transparent; border-color: transparent; border-radius: 7px; box-shadow: none; text-overflow: ellipsis; cursor: pointer; }
+.composer-opts select:hover, .composer-opts select:focus-visible { color: var(--text); background-color: var(--bg-hover); border-color: var(--line); }
+.composer-opts option { color: var(--text); background: var(--bg-elev); }
+.composer-opts #ws-usage { font-size: .78rem; padding: 0 .35rem; white-space: nowrap; }
+.composer-btns { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: .4rem; margin-left: auto; }
+.composer-btns button { padding: .3rem .75rem; min-height: 0; height: 2rem; font-size: .84rem; white-space: nowrap; }
 .composer.disabled { opacity: .55; pointer-events: none; }
 .msg .who-line { font-size: .72rem; color: var(--muted); font-weight: 600; text-transform: uppercase; letter-spacing: .05em; margin-bottom: .2rem; }
 .msg.user { align-self: flex-end; max-width: 88%; text-align: left; }
@@ -543,7 +552,7 @@ main.ws-main { max-width: none; padding: 0; }
 
 @media (max-width: 1000px) {
   .ws { height: auto; }
-  .ws-body.with-chat { grid-template-columns: 1fr; }
+  .ws-body.with-chat { grid-template-columns: minmax(0, 1fr); }
   .chat-log { max-height: 70vh; }
   .files { grid-template-columns: 1fr; }
   .tree-col { max-height: 40vh; border-right: 0; border-bottom: 1px solid var(--line); }
