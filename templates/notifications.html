@@ -1,5 +1,16 @@
 {% import "macros.html" as m %}
-<div data-count="{{ questions|length + review|length }}">
+<div data-count="{{ questions|length + review|length + requests|length }}">
+  {% for x in requests %}
+  <div class="qbox">
+    <div class="small"><strong>{% if x.permission %}🔐 {{ t("ws.permission") }}{% else %}❓ {{ t("ws.question") }}{% endif %}</strong> · <a href="/s/{{ x.r.session_id }}">{{ x.r.title }}</a> · <span class="proj">{{ x.r.project_slug }}</span> · {{ x.r.worker }} · {{ x.r.created_at|ago }}</div>
+    <pre class="ask-what">{{ x.what }}</pre>
+    <form class="row" action="/api/sessions/{{ x.r.session_id }}/permission" data-json>
+      {% if x.permission %}<input type="hidden" name="request_id" value="{{ x.r.request_id }}">
+      {% for o in x.options %}<button name="option_id" value="{{ o.optionId }}" class="{% if o.kind is startingwith("reject") %}danger{% elif o.kind == "allow_once" %}primary{% endif %}">{{ o.name }}</button>{% endfor %}{% endif %}
+      <a class="btn" href="/s/{{ x.r.session_id }}">{{ t("notif.open_chat") }}</a>
+    </form>
+  </div>
+  {% endfor %}
   {% for q in questions %}
   <div class="qbox">
     <div class="small"><a href="/t/{{ q.task_id }}">#{{ q.task_id }} {{ q.task_title }}</a> · <span class="proj">{{ q.project_slug }}</span> · {{ m.author(q.asked_by) }} · {{ q.created_at|ago }}</div>
@@ -11,5 +22,5 @@
   <h4>{{ t("dash.in_review") }}</h4>
   {% for x in review %}{{ m.card(x, true) }}{% endfor %}
   {% endif %}
-  {% if not questions and not review %}<p class="muted small">{{ t("notif.empty") }}</p>{% endif %}
+  {% if not questions and not review and not requests %}<p class="muted small">{{ t("notif.empty") }}</p>{% endif %}
 </div>

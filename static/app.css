@@ -747,3 +747,7 @@ header.top .bell { order: 1; } header.top .after-bell { order: 2; }
 header.top .viewer-nav { gap: .7rem; }
 .viewer-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 12rem; }
 @media (max-width: 480px) { header.top .viewer-nav { gap: .35rem; } .viewer-name { display: none; } }
+
+/* an agent that stands still until the human answers */
+.ss-waiting { --c: var(--c-warn); } .ss-waiting::before { animation: pulse 1.2s infinite; }
+.ask-what { max-height: 9rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: .78rem; }

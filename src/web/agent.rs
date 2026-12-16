@@ -149,7 +149,7 @@ fn js_strings() -> Value {
     let keys = [
         "ws.send", "ws.to_bottom", "ws.question", "ws.answer", "ws.skip", "ws.other_ph", "ws.answered", "ws.skipped", "ws.open_link", "ws.done", "ws.restart", "ws.restart_ph", "ws.cancel", "ws.stop", "ws.prompt_ph", "ws.files", "ws.changes", "ws.history", "ws.filter_ph", "ws.no_changes",
         "ws.commit", "ws.commit_ph", "ws.push", "ws.unmerged", "ws.merge", "ws.merge_push", "ws.merge_confirm", "ws.merged", "ws.in_sync", "ws.refresh", "ws.attach", "ws.attached", "ws.binary", "ws.download", "ws.rendered",
-        "ws.source", "ws.thinking", "ws.plan", "ws.permission", "ws.status.starting", "ws.status.idle", "ws.status.running",
+        "ws.source", "ws.thinking", "ws.plan", "ws.permission", "ws.status.starting", "ws.status.idle", "ws.status.running", "ws.status.waiting",
         "ws.status.ended", "ws.status.error", "ws.turn_end", "ws.offline", "ws.select_file", "ws.too_large", "ws.truncated",
         "ws.stop_confirm", "ws.whole_diff", "ws.copied", "ws.you", "ws.agent", "ws.copy_path",
         "ws.send_note", "ws.inbox_waiting", "ws.inbox_hook", "ws.inbox_prompt", "ws.now_on", "ws.ignored", "ws.inbox_delete",

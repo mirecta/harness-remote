@@ -410,7 +410,22 @@ fn lines(s: &str) -> Vec<String> {
 async fn notifications(State(app): State<App>) -> R {
     let questions = app.store.open_questions().await?;
     let review = app.store.tasks(None, &["review".into()]).await?;
-    app.page("notifications.html", context! { questions, review })
+    let requests: Vec<_> = app
+        .store
+        .open_requests()
+        .await?
+        .into_iter()
+        .map(|r| {
+            let ev: serde_json::Value = serde_json::from_str(&r.data).unwrap_or_default();
+            let tool = &ev["toolCall"];
+            let what = match tool["rawInput"]["command"].as_str() {
+                Some(c) => format!("$ {c}"),
+                None => tool["title"].as_str().or(ev["message"].as_str()).unwrap_or("").to_string(),
+            };
+            json!({"r": r, "permission": ev["kind"] == "permission", "what": what, "options": ev["options"]})
+        })
+        .collect();
+    app.page("notifications.html", context! { questions, review, requests })
 }
 
 async fn dashboard(State(app): State<App>) -> R {

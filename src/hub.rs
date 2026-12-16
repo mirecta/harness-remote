@@ -385,6 +385,9 @@ impl Hub {
                 return;
             }
         };
+        if let Err(e) = self.store.track_request(session, &ev).await {
+            tracing::warn!("request of session {session}: {e:#}");
+        }
         let kind = ev["kind"].as_str().unwrap_or("");
         match kind {
             // An ended session stays ended: a killed agent's last turn may still report "idle" afterwards.
@@ -828,15 +831,10 @@ impl Hub {
                         continue;
                     }
                     let last = self.store.last_session_events(&s.id, 40).await.unwrap_or_default();
-                    let waiting_permission = last.iter().rev().find_map(|e| match e["kind"].as_str() {
-                        Some("permission" | "elicitation") => Some(true),
-                        Some("permission_resolved" | "elicitation_resolved" | "turn_end") => Some(false),
-                        _ => None,
-                    }) == Some(true);
                     out.push(json!({
                         "session_id": s.id, "machine": s.worker, "title": s.title, "task_id": s.task_id, "status": s.status,
                         "role": s.role, "started_by": s.started_by, "updated_at": s.updated_at, "error": s.error,
-                        "waiting_for_permission": waiting_permission, "last_output": transcript_tail(&last, 600), "url": url(&s.id),
+                        "waiting_for_permission": s.waiting, "last_output": transcript_tail(&last, 600), "url": url(&s.id),
                     }));
                 }
                 Ok(Value::Array(out))

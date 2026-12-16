@@ -201,7 +201,7 @@ impl Store {
         if let Some(t) = task {
             let e: i64 = sqlx::query_scalar("SELECT COALESCE(MAX(id), 0) FROM events WHERE task_id = ?").bind(t).fetch_one(&self.pool).await?;
             let s: String = sqlx::query_scalar(
-                "SELECT COALESCE(GROUP_CONCAT(id || status || COALESCE(task_id, ''), ','), '') FROM (SELECT id, status, task_id FROM agent_sessions
+                "SELECT COALESCE(GROUP_CONCAT(id || status || waiting || COALESCE(task_id, ''), ','), '') FROM (SELECT id, status, task_id, EXISTS (SELECT 1 FROM session_requests r WHERE r.session_id = agent_sessions.id) AS waiting FROM agent_sessions
                  WHERE id IN (SELECT session_id FROM session_tasks WHERE task_id = ?) ORDER BY id)",
             )
             .bind(t)
@@ -216,14 +216,15 @@ impl Store {
                 .fetch_one(&self.pool)
                 .await?;
             let s: String = sqlx::query_scalar(
-                "SELECT COALESCE(GROUP_CONCAT(id || status || COALESCE(task_id, ''), ','), '') FROM (SELECT id, status, task_id FROM agent_sessions WHERE project_id = ? AND status NOT IN ('ended','error') ORDER BY id)",
+                "SELECT COALESCE(GROUP_CONCAT(id || status || waiting || COALESCE(task_id, ''), ','), '') FROM (SELECT id, status, task_id, EXISTS (SELECT 1 FROM session_requests r WHERE r.session_id = agent_sessions.id) AS waiting FROM agent_sessions WHERE project_id = ? AND status NOT IN ('ended','error') ORDER BY id)",
             )
             .bind(p.id)
             .fetch_one(&self.pool)
             .await?;
             return Ok(format!("p{e}|{s}"));
         }
-        Ok(format!("g{}", self.last_event_id().await?))
+        let waiting: String = sqlx::query_scalar("SELECT COALESCE(GROUP_CONCAT(request_id), '') FROM session_requests").fetch_one(&self.pool).await?;
+        Ok(format!("g{}|{waiting}", self.last_event_id().await?))
     }
 
     // ---------------------------------------------------------------- projects
@@ -330,7 +331,9 @@ impl Store {
                (SELECT COUNT(*) FROM attachments a WHERE a.task_id = t.id) AS attachments,
                (SELECT COUNT(*) FROM questions q WHERE q.task_id = t.id AND q.answer IS NULL) AS open_questions,
                (SELECT COUNT(*) FROM task_deps d JOIN tasks t2 ON t2.id = d.depends_on
-                  WHERE d.task_id = t.id AND t2.status NOT IN ('done','cancelled')) AS open_deps
+                  WHERE d.task_id = t.id AND t2.status NOT IN ('done','cancelled')) AS open_deps,
+               (SELECT COUNT(*) FROM session_requests r JOIN agent_sessions s ON s.id = r.session_id
+                  WHERE s.task_id = t.id AND s.status NOT IN ('ended','error')) AS waiting
              FROM tasks t JOIN projects p ON p.id = t.project_id
              WHERE (?1 IS NULL OR t.project_id = ?1)
              ORDER BY t.rank, t.id"
@@ -1489,7 +1492,7 @@ impl Store {
     }
 
     pub async fn agent_session(&self, id: &str) -> Result<AgentSession> {
-        sqlx::query_as("SELECT * FROM agent_sessions WHERE id = ?")
+        sqlx::query_as("SELECT *, EXISTS (SELECT 1 FROM session_requests r WHERE r.session_id = agent_sessions.id) AS waiting FROM agent_sessions WHERE id = ?")
             .bind(id)
             .fetch_optional(&self.pool)
             .await?
@@ -1516,7 +1519,7 @@ impl Store {
     /// Live sessions first. With `task_id`: every session that has worked on the task, those on it right now first.
     pub async fn agent_sessions(&self, project_id: Option<i64>, task_id: Option<i64>, limit: i64) -> Result<Vec<AgentSession>> {
         Ok(sqlx::query_as(
-            "SELECT * FROM agent_sessions WHERE (?1 IS NULL OR project_id = ?1) AND (?2 IS NULL OR id IN (SELECT session_id FROM session_tasks WHERE task_id = ?2))
+            "SELECT *, EXISTS (SELECT 1 FROM session_requests r WHERE r.session_id = agent_sessions.id) AS waiting FROM agent_sessions WHERE (?1 IS NULL OR project_id = ?1) AND (?2 IS NULL OR id IN (SELECT session_id FROM session_tasks WHERE task_id = ?2))
              ORDER BY CASE WHEN status IN ('ended','error') THEN 1 ELSE 0 END, CASE WHEN ?2 IS NULL OR task_id = ?2 THEN 0 ELSE 1 END, created_at DESC LIMIT ?3",
         )
         .bind(project_id)
@@ -1537,7 +1540,7 @@ impl Store {
     }
 
     pub async fn live_agent_sessions(&self, worker: Option<&str>) -> Result<Vec<AgentSession>> {
-        Ok(sqlx::query_as("SELECT * FROM agent_sessions WHERE status NOT IN ('ended','error') AND (?1 IS NULL OR worker = ?1)")
+        Ok(sqlx::query_as("SELECT *, EXISTS (SELECT 1 FROM session_requests r WHERE r.session_id = agent_sessions.id) AS waiting FROM agent_sessions WHERE status NOT IN ('ended','error') AND (?1 IS NULL OR worker = ?1)")
             .bind(worker)
             .fetch_all(&self.pool)
             .await?)
@@ -1551,6 +1554,44 @@ impl Store {
         .bind(session_id)
         .bind(data.to_string())
         .fetch_one(&self.pool)
+        .await?)
+    }
+
+    /// Keeps the list of unanswered permission requests and forms up to date with a session's events.
+    pub async fn track_request(&self, session_id: &str, ev: &Value) -> Result<()> {
+        let id = ev["request_id"].as_str();
+        match (ev["kind"].as_str().unwrap_or(""), id) {
+            ("permission" | "elicitation", Some(id)) => {
+                sqlx::query("INSERT OR REPLACE INTO session_requests (request_id, session_id, data) VALUES (?, ?, ?)")
+                    .bind(id)
+                    .bind(session_id)
+                    .bind(ev.to_string())
+                    .execute(&self.pool)
+                    .await?;
+            }
+            ("permission_resolved" | "elicitation_resolved", Some(id)) => {
+                sqlx::query("DELETE FROM session_requests WHERE request_id = ?").bind(id).execute(&self.pool).await?;
+            }
+            // Nothing can be pending any more.
+            ("turn_end", _) => {
+                sqlx::query("DELETE FROM session_requests WHERE session_id = ?").bind(session_id).execute(&self.pool).await?;
+            }
+            ("status", _) if matches!(ev["status"].as_str(), Some("idle" | "ended" | "error")) => {
+                sqlx::query("DELETE FROM session_requests WHERE session_id = ?").bind(session_id).execute(&self.pool).await?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// What agents wait for: permission requests and forms, oldest first.
+    pub async fn open_requests(&self) -> Result<Vec<SessionRequest>> {
+        Ok(sqlx::query_as(
+            "SELECT r.request_id, r.session_id, r.data, r.created_at, s.title, s.worker, p.slug AS project_slug
+             FROM session_requests r JOIN agent_sessions s ON s.id = r.session_id JOIN projects p ON p.id = s.project_id
+             WHERE s.status NOT IN ('ended','error') ORDER BY r.created_at",
+        )
+        .fetch_all(&self.pool)
         .await?)
     }
 

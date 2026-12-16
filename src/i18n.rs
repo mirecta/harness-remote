@@ -206,6 +206,7 @@ const TABLE: &[(&str, &str, &str, &str)] = &[
     ("login.no_password", "No password set yet. On the server run:", "Heslo ešte nie je nastavené. Na serveri spusti:", "Heslo ještě není nastavené. Na serveru spusť:"),
     // dashboard
     ("dash.waiting", "Waiting for you", "Čaká na teba", "Čeká na tebe"),
+    ("notif.open_chat", "Open chat", "Otvoriť chat", "Otevřít chat"),
     ("notif.empty", "Nothing needs you right now.", "Teraz nič nepotrebuje tvoju pozornosť.", "Teď nic nepotřebuje tvou pozornost."),
     ("dash.in_review", "In review", "Na kontrolu", "Ke kontrole"),
     ("dash.projects", "Projects", "Projekty", "Projekty"),
@@ -461,6 +462,7 @@ const TABLE: &[(&str, &str, &str, &str)] = &[
     ("ws.status.starting", "starting", "štartuje", "startuje"),
     ("ws.status.idle", "waiting", "čaká", "čeká"),
     ("ws.status.running", "working", "pracuje", "pracuje"),
+    ("ws.status.waiting", "waiting for you", "čaká na teba", "čeká na tebe"),
     ("ws.status.ended", "ended", "ukončená", "ukončena"),
     ("ws.status.error", "error", "chyba", "chyba"),
     ("ws.turn_end", "turn finished", "agent dokončil krok", "agent dokončil krok"),

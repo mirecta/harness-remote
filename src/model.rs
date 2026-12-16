@@ -87,6 +87,8 @@ pub struct TaskListItem {
     pub attachments: i64,
     pub open_questions: i64,
     pub open_deps: i64,
+    /// Permission requests and forms its agent waits for.
+    pub waiting: i64,
 }
 
 #[derive(Debug, Clone, Serialize, sqlx::FromRow)]
@@ -229,6 +231,20 @@ pub struct AgentSession {
     pub updated_at: String,
     pub role: String,
     pub started_by: String,
+    /// The agent stands still until a human answers its permission request or form.
+    pub waiting: bool,
+}
+
+/// An unanswered permission request or form; `data` is the session event that brought it.
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct SessionRequest {
+    pub request_id: String,
+    pub session_id: String,
+    pub data: String,
+    pub created_at: String,
+    pub title: String,
+    pub worker: String,
+    pub project_slug: String,
 }
 
 #[derive(Debug, Clone, Serialize, sqlx::FromRow)]

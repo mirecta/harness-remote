@@ -108,9 +108,9 @@
 {# Less important, so below the board and folded. #}
 <div class="board-extra">
 {% if sessions %}
-{% set ns = namespace(live=0) %}{% for s in sessions %}{% if s.status not in ["ended", "error"] %}{% set ns.live = ns.live + 1 %}{% endif %}{% endfor %}
+{% set ns = namespace(live=0, waiting=0) %}{% for s in sessions %}{% if s.status not in ["ended", "error"] %}{% if s.waiting %}{% set ns.waiting = ns.waiting + 1 %}{% else %}{% set ns.live = ns.live + 1 %}{% endif %}{% endif %}{% endfor %}
 <details class="fold">
-  <summary><strong>{{ t("sess.title") }}</strong> <span class="muted small">{{ sessions|length }}{% if ns.live %} · <span class="badge ss-running">{{ ns.live }} {{ t("ws.status.running") }}</span>{% endif %}</span></summary>
+  <summary><strong>{{ t("sess.title") }}</strong> <span class="muted small">{{ sessions|length }}{% if ns.live %} · <span class="badge ss-running">{{ ns.live }} {{ t("ws.status.running") }}</span>{% endif %}{% if ns.waiting %} <span class="badge ss-waiting">🔐 {{ ns.waiting }} {{ t("ws.status.waiting") }}</span>{% endif %}</span></summary>
   {{ m.sessions_list(sessions) }}
 </details>
 {% endif %}

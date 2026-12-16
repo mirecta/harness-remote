@@ -406,12 +406,13 @@ document.querySelectorAll("form.machine-add").forEach((form) => {
   sec.querySelectorAll("[data-machine]").forEach(load);
 })();
 
-// The bell: questions and reviews waiting for the human, on every page.
+// The bell: questions, reviews and permission requests waiting for the human, on every page.
 (() => {
   const bell = document.getElementById("bell");
   if (!bell) return;
   const list = bell.querySelector(".bell-list"), badge = bell.querySelector(".bell-n");
-  const count = (n) => { badge.textContent = n > 99 ? "99+" : n; badge.hidden = !n; bell.classList.toggle("has", n > 0); };
+  const title = document.title;
+  const count = (n) => { document.title = n ? `(${n}) ${title}` : title; badge.textContent = n > 99 ? "99+" : n; badge.hidden = !n; bell.classList.toggle("has", n > 0); };
   // Not while an answer is being written.
   const typing = () => bell.open && [...list.querySelectorAll("input[name=answer]")].some((i) => i.value || i === document.activeElement);
   let shown = "";
@@ -436,7 +437,9 @@ document.querySelectorAll("form.machine-add").forEach((form) => {
     const box = form.closest(".qbox"), buttons = box.querySelectorAll("button");
     buttons.forEach((b) => (b.disabled = true));
     try {
-      const r = await fetch(form.action, { method: "POST", body: data });
+      const r = await fetch(form.action, form.hasAttribute("data-json")
+        ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(Object.fromEntries(data)) }
+        : { method: "POST", body: data });
       if (!r.ok) throw new Error(r.status);
       box.remove(); shown = "";
       document.activeElement.blur();
@@ -447,7 +450,7 @@ document.querySelectorAll("form.machine-add").forEach((form) => {
   document.addEventListener("click", (e) => { if (bell.open && !bell.contains(e.target) && e.target.isConnected) bell.open = false; });
   document.addEventListener("keydown", (e) => { if (e.key === "Escape") bell.open = false; });
   load();
-  setInterval(() => { if (document.visibilityState === "visible") load(); }, 10000);
+  setInterval(load, 10000); // in background tabs too: the count is in the title
   document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") load(); });
 })();
 

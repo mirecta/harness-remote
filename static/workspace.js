@@ -471,6 +471,14 @@
 
     let curStatus = "";
     const inboxEls = new Map();
+    // Requests nobody answered yet: the agent is not working, it waits for the human.
+    const asks = new Set();
+    function showWaiting() {
+      if (!statusEl || curStatus !== "running") return;
+      const s = asks.size ? "waiting" : "running";
+      statusEl.className = "badge ss-" + s;
+      statusEl.textContent = (asks.size ? "🔐 " : "") + T("ws.status." + s);
+    }
     function setStatus(s) {
       if (!statusEl || !s) return;
       curStatus = s;
@@ -483,6 +491,8 @@
       statusEl.textContent = T("ws.status." + s);
       $("#ws-cancel").hidden = s !== "running";
       $("#ws-stop").hidden = ended;
+      if (s !== "running") asks.clear();
+      showWaiting();
     }
 
     const ICON = { read: "📖", edit: "✏️", delete: "🗑", move: "📦", search: "🔎", execute: "▶", think: "💭", fetch: "🌐", switch_mode: "🔀", other: "🔧" };
@@ -741,12 +751,15 @@
         case "permission":
           breakText();
           add(permissionCard(ev));
+          asks.add(ev.request_id); showWaiting();
           break;
         case "elicitation":
           breakText();
           add(elicitationCard(ev));
+          asks.add(ev.request_id); showWaiting();
           break;
         case "elicitation_resolved": {
+          asks.delete(ev.request_id); showWaiting();
           const card = elicits.get(ev.request_id);
           if (card) {
             const r = ev.response || {};
@@ -767,6 +780,7 @@
           break;
         }
         case "permission_resolved": {
+          asks.delete(ev.request_id); showWaiting();
           const p = perms.get(ev.request_id);
           if (p) {
             p.btns.querySelectorAll("button").forEach((b) => { b.disabled = true; if (b.dataset.opt === ev.optionId) b.classList.add("chosen"); });

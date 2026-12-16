@@ -28,6 +28,7 @@
     {% if t_.assignee %}{{ author(t_.assignee, viewer) }}{% endif %}
     {% if t_.criteria_total > 0 %}<span title="{{ t("card.criteria") }}">☑ {{ t_.criteria_done }}/{{ t_.criteria_total }}</span>{% endif %}
     {% if t_.attachments > 0 %}<span title="{{ t("card.attachments") }}">🖼 {{ t_.attachments }}</span>{% endif %}
+    {% if t_.waiting > 0 and not viewer %}<span class="badge ss-waiting">🔐 {{ t("ws.status.waiting") }}</span>{% endif %}
     {% if t_.open_questions > 0 %}<span class="warn" title="{{ t("card.questions") }}">❓ {{ t_.open_questions }}</span>{% endif %}
     {% if t_.open_deps > 0 %}<span class="muted" title="{{ t("card.deps") }}">⛓ {{ t_.open_deps }}</span>{% endif %}
     {% if t_.auto %}<span class="muted" title="{{ t("card.auto") }}">⚡</span>{% endif %}
@@ -90,6 +91,7 @@
 {% if sessions %}<ul class="sessions">
 {% for s in sessions %}<li><a href="/s/{{ s.id }}">
   {% if on_task and s.task_id and s.task_id != on_task %}<span class="badge ss-ended">↪ {{ t("sess.moved") }}</span>
+  {% elif s.waiting and s.status not in ["ended", "error"] %}<span class="badge ss-waiting">🔐 {{ t("ws.status.waiting") }}</span>
   {% else %}<span class="badge ss-{{ s.status }}">{{ t("ws.status." ~ s.status) }}</span>{% endif %}
   <span class="sess-title clip">{{ s.title }}</span>
   <span class="sess-meta muted small">{{ s.worker }}{% if s.auto %} ⚡{% endif %} · {{ s.updated_at|ago }}</span>
