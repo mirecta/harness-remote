@@ -20,7 +20,7 @@ pub fn environment(cfg: &Config) -> Environment<'static> {
         "memory.html",
         "memory_edit.html",
         "activity.html",
-        "settings.html", "storage.html",
+        "settings.html", "storage.html", "notifications.html",
         "desktops.html",
         "desktop.html",
         "mfa.html",

@@ -95,7 +95,7 @@ document.querySelectorAll("form").forEach((f) =>
     if (a && (a.tagName === "TEXTAREA" || a.tagName === "INPUT" || a.tagName === "SELECT")) return true;
     if ([...document.querySelectorAll("textarea, input:not([type=hidden]):not([type=checkbox])")].some((el) => el.value && el.defaultValue !== el.value)) return true;
     if ([...document.querySelectorAll("input[type=file]")].some((el) => el.files.length)) return true;
-    return !!document.querySelector("details.pop[open], details.edit[open]");
+    return !!document.querySelector("details.pop[open], details.edit[open], .card.dragging");
   };
   const tick = async () => {
     try {
@@ -117,6 +117,13 @@ document.querySelectorAll("form").forEach((f) =>
   if (!board) return;
   let dragged = null;
   let moved = false;
+  // The browser's own picture of the dragged card comes out huge on some (scaled) displays: hide it and move
+  // a copy of the card instead.
+  const blank = new Image();
+  blank.src = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
+  let ghost = null, grabX = 0, grabY = 0;
+  const place = (e) => { if (ghost) ghost.style.transform = `translate(${e.clientX - grabX}px, ${e.clientY - grabY}px) rotate(1deg)`; };
+  document.addEventListener("dragover", place);
 
   board.querySelectorAll(".card[draggable]").forEach((card) => {
     card.addEventListener("dragstart", (e) => {
@@ -124,10 +131,19 @@ document.querySelectorAll("form").forEach((f) =>
       moved = false;
       e.dataTransfer.effectAllowed = "move";
       e.dataTransfer.setData("text/plain", card.dataset.id);
+      e.dataTransfer.setDragImage(blank, 0, 0);
+      const box = card.getBoundingClientRect();
+      grabX = e.clientX - box.left; grabY = e.clientY - box.top;
+      ghost = card.cloneNode(true);
+      ghost.classList.add("drag-ghost");
+      ghost.style.width = box.width + "px";
+      place(e);
+      document.body.append(ghost);
       setTimeout(() => card.classList.add("dragging"), 0);
     });
     card.addEventListener("dragend", async () => {
       card.classList.remove("dragging");
+      if (ghost) { ghost.remove(); ghost = null; }
       board.querySelectorAll(".col").forEach((c) => c.classList.remove("over"));
       if (!moved) return;
       const col = card.closest(".col");
@@ -373,4 +389,49 @@ document.querySelectorAll("form.machine-add").forEach((form) => {
     const wrap = el("div", "stor-scroll"); wrap.append(table); box.replaceChildren(wrap);
   };
   sec.querySelectorAll("[data-machine]").forEach(load);
+})();
+
+// The bell: questions and reviews waiting for the human, on every page.
+(() => {
+  const bell = document.getElementById("bell");
+  if (!bell) return;
+  const list = bell.querySelector(".bell-list"), badge = bell.querySelector(".bell-n");
+  const count = (n) => { badge.textContent = n > 99 ? "99+" : n; badge.hidden = !n; bell.classList.toggle("has", n > 0); };
+  // Not while an answer is being written.
+  const typing = () => bell.open && [...list.querySelectorAll("input[name=answer]")].some((i) => i.value || i === document.activeElement);
+  let shown = "";
+  const load = async () => {
+    if (typing()) return;
+    try {
+      const r = await fetch("/api/notifications", { cache: "no-store" });
+      if (!r.ok || r.redirected) return;
+      const html = await r.text();
+      if (typing() || html === shown) return;
+      shown = html;
+      const at = bell.querySelector(".pop-body").scrollTop;
+      list.innerHTML = html;
+      bell.querySelector(".pop-body").scrollTop = at;
+      count(Number(list.firstElementChild.dataset.count));
+    } catch (_) {}
+  };
+  // Answer right here, without leaving the page.
+  list.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const form = e.target, data = new URLSearchParams(new FormData(form, e.submitter));
+    const box = form.closest(".qbox"), buttons = box.querySelectorAll("button");
+    buttons.forEach((b) => (b.disabled = true));
+    try {
+      const r = await fetch(form.action, { method: "POST", body: data });
+      if (!r.ok) throw new Error(r.status);
+      box.remove(); shown = "";
+      document.activeElement.blur();
+      await load();
+    } catch (err) { buttons.forEach((b) => (b.disabled = false)); alert(`${bell.dataset.failed}: ${err.message}`); }
+  });
+  bell.addEventListener("toggle", () => { if (bell.open) load(); });
+  document.addEventListener("click", (e) => { if (bell.open && !bell.contains(e.target) && e.target.isConnected) bell.open = false; });
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape") bell.open = false; });
+  load();
+  setInterval(() => { if (document.visibilityState === "visible") load(); }, 10000);
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") load(); });
 })();

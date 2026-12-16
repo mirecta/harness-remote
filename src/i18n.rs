@@ -190,6 +190,7 @@ const TABLE: &[(&str, &str, &str, &str)] = &[
     ("login.no_password", "No password set yet. On the server run:", "Heslo ešte nie je nastavené. Na serveri spusti:", "Heslo ještě není nastavené. Na serveru spusť:"),
     // dashboard
     ("dash.waiting", "Waiting for you", "Čaká na teba", "Čeká na tebe"),
+    ("notif.empty", "Nothing needs you right now.", "Teraz nič nepotrebuje tvoju pozornosť.", "Teď nic nepotřebuje tvou pozornost."),
     ("dash.in_review", "In review", "Na kontrolu", "Ke kontrole"),
     ("dash.projects", "Projects", "Projekty", "Projekty"),
     ("dash.new_project", "+ New project", "+ Nový projekt", "+ Nový projekt"),

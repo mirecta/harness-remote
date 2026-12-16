@@ -9,7 +9,7 @@
 {% macro prio(p) -%}{% if p < 2 %}<span class="prio p{{ p }}">{{ p|prio }}</span>{% elif p == 3 %}<span class="prio p3">{{ p|prio }}</span>{% endif %}{%- endmacro %}
 
 {% macro card(t_, show_project=false, pos=none) -%}
-<a class="card prio-{{ t_.priority }}" href="/t/{{ t_.id }}" draggable="true" data-id="{{ t_.id }}">
+<a class="card prio-{{ t_.priority }}" href="/t/{{ t_.id }}" draggable="{{ "false" if show_project else "true" }}" data-id="{{ t_.id }}">
   <div class="card-top">
     {% if pos %}<span class="pos">{{ pos }}.</span>{% endif %}
     <span class="num">#{{ t_.id }}</span>

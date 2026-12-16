@@ -1,23 +1,6 @@
 {% extends "base.html" %}
 {% import "macros.html" as m %}
 {% block content %}
-{% if questions or review %}
-<section class="attention">
-  <h2>{{ t("dash.waiting") }}</h2>
-  {% for q in questions %}
-  <div class="qbox">
-    <div class="small"><a href="/t/{{ q.task_id }}">#{{ q.task_id }} {{ q.task_title }}</a> · <span class="proj">{{ q.project_slug }}</span> · {{ m.author(q.asked_by) }} · {{ q.created_at|ago }}</div>
-    <div class="md">{{ q.question|markdown }}</div>
-    {{ m.answer_form(q) }}
-  </div>
-  {% endfor %}
-  {% if review %}
-  <h3>{{ t("dash.in_review") }}</h3>
-  <div class="cards">{% for x in review %}{{ m.card(x, true) }}{% endfor %}</div>
-  {% endif %}
-</section>
-{% endif %}
-
 <section>
   <h2>{{ t("dash.workers") }}</h2>
   {% if workers %}<div class="workers">{% for w in workers %}

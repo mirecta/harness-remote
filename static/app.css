@@ -193,12 +193,6 @@ details.pop > .wide-form { width: min(580px, 92vw); }
 .project:hover { color: var(--text); border-color: color-mix(in srgb, var(--accent) 50%, var(--line)); transform: translateY(-2px); }
 .project strong { font-size: 1rem; letter-spacing: -.01em; }
 .project.archived { opacity: .5; }
-.attention {
-  position: relative; background: var(--bg-elev); border: 1px solid var(--line); border-radius: var(--radius);
-  padding: .2rem 1.3rem 1.1rem; margin-top: .4rem; box-shadow: var(--shadow); overflow: hidden;
-}
-.attention::before { content: ""; position: absolute; inset: 0 auto 0 0; width: 4px; background: linear-gradient(var(--c-warn), var(--c-rev)); }
-.attention h2 { margin-top: 1rem; }
 .empty { text-align: center; padding: 2.5rem 1rem; color: var(--muted); border: 1px dashed var(--line-strong); border-radius: var(--radius); }
 
 /* ------------------------------------------------------------------ cards */
@@ -647,3 +641,15 @@ table.stor { width: 100%; border-collapse: collapse; font-size: .9rem; }
 .stor-bar .grow { flex: 1; }
 .stor-auto { margin: .4rem 0 1rem; }
 .stor-machine { margin-top: 1.2rem; }
+
+/* bell: what waits for the human */
+.bell > summary { position: relative; list-style: none; } .bell > summary::-webkit-details-marker { display: none; }
+.bell-n { position: absolute; top: -.25rem; right: -.2rem; min-width: 1.15rem; padding: 0 .28rem; border-radius: 99px; background: var(--c-bad); color: #fff; font: 700 .68rem/1.15rem Inter, system-ui, sans-serif; text-align: center; }
+.bell-n[hidden] { display: none; }
+.bell.has > summary { color: var(--c-warn); }
+.bell > .pop-body { width: min(440px, 92vw); max-height: min(75vh, 720px); overflow-y: auto; overscroll-behavior: contain; }
+.bell .qbox { padding: .6rem .8rem; } .bell .md { overflow-wrap: anywhere; }
+@media (max-width: 640px) { .bell { position: static !important; } .bell > .pop-body { left: .5rem !important; right: .5rem !important; top: 100%; width: auto; } }
+
+/* the card under the pointer while it is dragged */
+.drag-ghost { position: fixed; left: 0; top: 0; z-index: 100; margin: 0; pointer-events: none; opacity: .92; box-shadow: var(--shadow-lg); transition: none; will-change: transform; }

@@ -76,6 +76,7 @@ pub async fn serve(store: Store) -> anyhow::Result<()> {
         .route("/t/{id}/criteria/{cid}/toggle", post(criterion_toggle))
         .route("/t/{id}/criteria/{cid}/delete", post(criterion_delete))
         .route("/files/{id}", get(file))
+        .route("/api/notifications", get(notifications))
         .route("/storage", get(storage::page))
         .route("/storage/tasks", post(storage::tasks))
         .route("/storage/auto", post(storage::auto))
@@ -386,16 +387,21 @@ fn lines(s: &str) -> Vec<String> {
 
 // -------------------------------------------------------------------- pages
 
+/// The bell in the header: open questions and tasks to review, as an HTML fragment.
+async fn notifications(State(app): State<App>) -> R {
+    let questions = app.store.open_questions().await?;
+    let review = app.store.tasks(None, &["review".into()]).await?;
+    app.page("notifications.html", context! { questions, review })
+}
+
 async fn dashboard(State(app): State<App>) -> R {
     let s = &app.store;
     let projects = s.projects(true).await?;
-    let questions = s.open_questions().await?;
-    let review = s.tasks(None, &["review".into()]).await?;
     let active = s.tasks(None, &["in_progress".into()]).await?;
     let feed = s.feed(None, 25).await?;
     let workers = s.workers().await?;
     let sessions = s.live_agent_sessions(None).await?;
-    app.page("dashboard.html", context! { projects, questions, review, active, feed, workers, sessions })
+    app.page("dashboard.html", context! { projects, active, feed, workers, sessions })
 }
 
 #[derive(Deserialize)]

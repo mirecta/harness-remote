@@ -1,0 +1,15 @@
+{% import "macros.html" as m %}
+<div data-count="{{ questions|length + review|length }}">
+  {% for q in questions %}
+  <div class="qbox">
+    <div class="small"><a href="/t/{{ q.task_id }}">#{{ q.task_id }} {{ q.task_title }}</a> · <span class="proj">{{ q.project_slug }}</span> · {{ m.author(q.asked_by) }} · {{ q.created_at|ago }}</div>
+    <div class="md">{{ q.question|markdown }}</div>
+    {{ m.answer_form(q) }}
+  </div>
+  {% endfor %}
+  {% if review %}
+  <h4>{{ t("dash.in_review") }}</h4>
+  {% for x in review %}{{ m.card(x, true) }}{% endfor %}
+  {% endif %}
+  {% if not questions and not review %}<p class="muted small">{{ t("notif.empty") }}</p>{% endif %}
+</div>
