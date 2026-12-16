@@ -119,7 +119,7 @@
 <aside class="task-side" id="task-side">
   <section>
     <div class="row between"><h3>{{ t("sess.title") }}</h3>{{ m.start_form("/t/" ~ task.id ~ "/sessions", start) }}</div>
-    {% if takers %}<button type="button" class="give-btn" data-give="{{ task.id }}" data-title="{{ task.title }}">🤝 {{ t("give.button") }}</button>{{ m.give_dialog(takers) }}{% endif %}
+    {% if takers is not none %}<button type="button" class="give-btn" data-give="{{ task.id }}" data-title="{{ task.title }}">🤝 {{ t("give.button") }}</button>{{ m.give_dialog(takers) }}{% endif %}
     {{ m.sessions_list(sessions, task.id) }}
     <a class="small" href="{{ files_url }}">{{ t("sess.files") }}</a>
   </section>

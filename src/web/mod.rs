@@ -617,7 +617,7 @@ async fn task_page(State(app): State<App>, Path(id): Path<i64>) -> R {
     let sessions = s.agent_sessions(None, Some(id), 10).await?;
     let start = agent::start_form_ctx(&app, &project.slug, Some(&task)).await?;
     let files_url = agent::files_url(&project.slug, &sessions);
-    let takers = if task.status == "todo" { app.hub.takers(project.id).await? } else { vec![] };
+    let takers = if task.is_free() { Some(app.hub.takers(project.id).await?) } else { None };
     app.page(
         "task.html",
         context! { task, project, criteria, done_criteria, deps, blocks, open_questions, attachments, timeline, loose,

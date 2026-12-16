@@ -541,7 +541,7 @@ impl Hub {
         (matches!(t.status.as_str(), "in_progress" | "blocked") && t.assignee.as_deref() == Some(s.worker.as_str())).then_some(t.id)
     }
 
-    /// The human gives a To do task to an agent that is already running, so it keeps what it learned on earlier tasks.
+    /// The human gives a task nobody has to an agent that is already running, so it keeps what it learned on earlier tasks.
     pub async fn hand_over(&self, task_id: i64, session: &str, note: &str) -> Result<()> {
         use crate::i18n::t;
         let task = self.store.task(task_id).await?;
@@ -549,7 +549,7 @@ impl Hub {
         if matches!(s.status.as_str(), "ended" | "error" | "starting") || !self.is_online(&s.worker) {
             bail!("{}", t("give.gone"));
         }
-        if task.status != "todo" || s.project_id != task.project_id || s.role == "dispatcher" {
+        if !task.is_free() || s.project_id != task.project_id || s.role == "dispatcher" {
             bail!("{}", t("give.not_todo"));
         }
         let busy_on = self.unfinished_task(&s).await;

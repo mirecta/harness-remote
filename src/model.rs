@@ -68,6 +68,13 @@ pub struct Task {
     pub rank: f64,
 }
 
+impl Task {
+    /// Not finished and nobody works on it: it can be given to an agent.
+    pub fn is_free(&self) -> bool {
+        matches!(self.status.as_str(), "todo" | "in_progress" | "blocked") && self.assignee.is_none()
+    }
+}
+
 /// Task row enriched for list views.
 #[derive(Debug, Clone, Serialize, sqlx::FromRow)]
 pub struct TaskListItem {
