@@ -101,6 +101,7 @@ a web potom vie:
 - **pokračovať v Zede**: na stránke session je priečinok a `claude --resume <id>`.
 
 Každá session na tasku beží vo vlastnom git worktree `~/harnessr-worktrees/<projekt>/task-<id>` na vetve `task/<id>-…`.
+Ako worker komunikuje s Claude Code: [docs/worker-claude-code.md](docs/worker-claude-code.md).
 Ručná práca v Zede ostáva bez zmeny. Bez bežiaceho workera sa nič nedeje.
 
 ```bash
