@@ -164,7 +164,7 @@ fn js_strings() -> Value {
         "ws.commit", "ws.commit_ph", "ws.push", "ws.unmerged", "ws.merge", "ws.merge_push", "ws.merge_confirm", "ws.merged", "ws.in_sync", "ws.refresh", "ws.attach", "ws.attached", "ws.binary", "ws.download", "ws.close_file", "ws.rendered",
         "ws.source", "ws.thinking", "ws.plan", "ws.permission", "ws.status.starting", "ws.status.idle", "ws.status.running", "ws.status.waiting",
         "ws.status.ended", "ws.status.error", "ws.turn_end", "ws.offline", "ws.select_file", "ws.too_large", "ws.truncated",
-        "ws.stop_confirm", "ws.whole_diff", "ws.copied", "ws.you", "ws.agent", "ws.copy_path",
+        "ws.stop_confirm", "ws.loading_older", "ws.whole_diff", "ws.copied", "ws.you", "ws.agent", "ws.copy_path",
         "ws.send_note", "ws.inbox_waiting", "ws.inbox_hook", "ws.inbox_prompt", "ws.now_on", "ws.ignored", "ws.inbox_delete", "ws.image_add", "ws.image_remove",
     ];
     let mut m = serde_json::Map::new();
@@ -180,18 +180,67 @@ fn js_strings() -> Value {
 pub struct EventsQuery {
     #[serde(default)]
     after: i64,
+    /// Only the last `tail` events (older ones come from `session_history` when the user scrolls up).
+    #[serde(default)]
+    tail: i64,
 }
 
-pub async fn session_events(State(app): State<App>, Path(id): Path<String>, Query(q): Query<EventsQuery>) -> R {
+/// What the chat in the browser does not use: raw tool results (a screenshot the agent looked at is in an event
+/// three times) and very long outputs.
+pub fn slim_event(data: &str) -> String {
+    const MAX_TEXT: usize = 6000;
+    let Ok(mut v) = serde_json::from_str::<Value>(data) else { return data.to_string() };
+    if v["kind"] != "update" {
+        return data.to_string();
+    }
+    let Some(u) = v.get_mut("update").and_then(Value::as_object_mut) else { return data.to_string() };
+    u.remove("rawOutput");
+    u.remove("_meta");
+    if let Some(raw) = u.remove("rawInput") {
+        if let Some(cmd) = raw["command"].as_str() {
+            u.insert("rawInput".into(), json!({"command": cmd.chars().take(MAX_TEXT).collect::<String>()}));
+        }
+    }
+    for c in u.get_mut("content").and_then(Value::as_array_mut).into_iter().flatten() {
+        if let Some(text) = c["content"]["text"].as_str().filter(|t| t.len() > MAX_TEXT) {
+            let cut: String = text.chars().take(MAX_TEXT).collect();
+            c["content"]["text"] = json!(format!("{cut}\n…"));
+        }
+    }
+    v.to_string()
+}
+
+fn sse(seq: i64, data: &str) -> Event {
+    Event::default().id(seq.to_string()).data(slim_event(data))
+}
+
+pub async fn session_events(State(app): State<App>, Path(id): Path<String>, Query(q): Query<EventsQuery>, headers: HeaderMap) -> R {
     app.store.agent_session(&id).await?;
     // Subscribe first so nothing falls between the replay and the live stream.
     let live = app.hub.subscribe(&id);
-    let past = app.store.session_events(&id, q.after).await?;
-    let last = past.last().map(|(s, _)| *s).unwrap_or(q.after);
-    let replay = stream::iter(past.into_iter().map(|(seq, data)| Ok::<_, Infallible>(Event::default().id(seq.to_string()).data(data))));
+    // A reconnecting browser says what it has already got.
+    let resumed = headers.get("last-event-id").and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<i64>().ok());
+    let mut head: Vec<Event> = vec![];
+    let past = match resumed {
+        Some(after) => app.store.session_events(&id, after).await?,
+        None if q.tail > 0 => {
+            let page = app.store.session_events_before(&id, i64::MAX, q.tail).await?;
+            let first = page.first().map(|(s, _)| *s).unwrap_or(0);
+            // The state (status, modes, models) set before the page, and where older events start.
+            for data in app.store.session_status_before(&id, first).await? {
+                head.push(Event::default().event("prelude").data(data));
+            }
+            page
+        }
+        None => app.store.session_events(&id, q.after).await?,
+    };
+    let last = past.last().map(|(s, _)| *s).unwrap_or(resumed.unwrap_or(q.after));
+    // After the page: where older events start (the browser loads them when scrolled up).
+    let first = (resumed.is_none() && q.tail > 0).then(|| Event::default().event("first").data(past.first().map_or(0, |(s, _)| *s).to_string()));
+    let replay = stream::iter(head.into_iter().chain(past.iter().map(|(seq, data)| sse(*seq, data))).chain(first).map(Ok::<_, Infallible>).collect::<Vec<_>>());
     let live = BroadcastStream::new(live).filter_map(move |m| async move {
         match m {
-            Ok((seq, data)) if seq > last => Some(Ok(Event::default().id(seq.to_string()).data(data))),
+            Ok((seq, data)) if seq > last => Some(Ok(sse(seq, &data))),
             _ => None,
         }
     });
@@ -212,6 +261,21 @@ pub async fn chat_images(State(app): State<App>, Path(id): Path<String>, up: Upl
 }
 
 /// POST /api/sessions/{id}/{action}  (prompt | permission | cancel | stop | mode | model)
+#[derive(Deserialize)]
+pub struct HistoryQuery {
+    before: i64,
+    #[serde(default)]
+    limit: Option<i64>,
+}
+
+/// Older events of the chat, loaded when the user scrolls up.
+pub async fn session_history(State(app): State<App>, Path(id): Path<String>, Query(q): Query<HistoryQuery>) -> R {
+    app.store.agent_session(&id).await?;
+    let page = app.store.session_events_before(&id, q.before, q.limit.unwrap_or(300).clamp(1, 2000)).await?;
+    let events: Vec<Value> = page.iter().map(|(seq, data)| json!([seq, slim_event(data)])).collect();
+    Ok(Json(json!({"events": events})).into_response())
+}
+
 pub async fn session_action(State(app): State<App>, Path((id, action)): Path<(String, String)>, Json(body): Json<Value>) -> R {
     if !matches!(action.as_str(), "prompt" | "permission" | "cancel" | "stop" | "mode" | "model" | "config" | "elicit" | "inbox" | "inbox_delete" | "restart") {
         return Err(anyhow::anyhow!("unknown action").into());

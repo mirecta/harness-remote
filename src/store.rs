@@ -1644,6 +1644,27 @@ impl Store {
         Ok(rows.into_iter().rev().filter_map(|(d,)| serde_json::from_str(&d).ok()).collect())
     }
 
+    /// The `limit` events just before `before`, oldest first.
+    pub async fn session_events_before(&self, session_id: &str, before: i64, limit: i64) -> Result<Vec<(i64, String)>> {
+        let mut rows: Vec<(i64, String)> = sqlx::query_as("SELECT seq, data FROM session_events WHERE session_id = ? AND seq < ? ORDER BY seq DESC LIMIT ?")
+            .bind(session_id)
+            .bind(before)
+            .bind(limit)
+            .fetch_all(&self.pool)
+            .await?;
+        rows.reverse();
+        Ok(rows)
+    }
+
+    /// Status events before `before` (they carry the session's modes, models and options).
+    pub async fn session_status_before(&self, session_id: &str, before: i64) -> Result<Vec<String>> {
+        Ok(sqlx::query_scalar("SELECT data FROM session_events WHERE session_id = ? AND seq < ? AND json_extract(data, '$.kind') = 'status' ORDER BY seq")
+            .bind(session_id)
+            .bind(before)
+            .fetch_all(&self.pool)
+            .await?)
+    }
+
     pub async fn session_events(&self, session_id: &str, after: i64) -> Result<Vec<(i64, String)>> {
         Ok(sqlx::query_as("SELECT seq, data FROM session_events WHERE session_id = ? AND seq > ? ORDER BY seq")
             .bind(session_id)

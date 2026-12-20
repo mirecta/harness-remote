@@ -480,7 +480,9 @@
         cfgEls.set(c.id, sel); cfgBox.appendChild(sel);
       }
     };
-    const add = (node) => log.append(node);
+    // While older history is rendered, it goes into its own box that is then put above the chat.
+    let hist = null;
+    const add = (node) => (hist || log).append(node);
     const flushAssistant = () => { if (assistant) assistant.innerHTML = md(assistantText); };
     const breakText = () => { if (raf) { cancelAnimationFrame(raf); raf = 0; } flushAssistant(); assistant = null; assistantText = ""; thought = null; thoughtText = ""; };
     let raf = 0;
@@ -532,15 +534,23 @@
       const title = h("span", { class: "tool-title" });
       const st = h("span", { class: "tool-st" });
       const body = h("div", { class: "tool-body" });
-      const head = h("div", { class: "tool-head", onclick: () => card.classList.toggle("open") }, h("span", { class: "tool-icon" }, ICON[u.kind] || "🔧"), title, st);
+      const icon = h("span", { class: "tool-icon" }, ICON[u.kind] || "🔧");
+      const head = h("div", { class: "tool-head", onclick: () => card.classList.toggle("open") }, icon, title, st);
       card.append(head, body);
-      const rec = { card, title, st, body, kind: u.kind, locations: [] };
+      const rec = { card, title, st, body, icon, kind: u.kind, locations: [], page: hist };
       tools.set(u.toolCallId, rec);
       return rec;
     }
     function updateTool(rec, u) {
+      // Older history loaded after a later update of the same tool: it only fills in what is missing.
+      if (hist && rec.page !== hist) {
+        if (u.kind && !rec.kind) { rec.kind = u.kind; rec.icon.textContent = ICON[u.kind] || "🔧"; }
+        if (u.title && !rec.title.textContent) rec.title.textContent = u.title;
+        if (u.rawInput && u.rawInput.command && !rec.cmd) { rec.cmd = h("pre", { class: "tool-cmd" }, "$ " + u.rawInput.command); rec.body.prepend(rec.cmd); }
+        return;
+      }
       if (u.title) rec.title.textContent = u.title;
-      if (u.kind) rec.kind = u.kind;
+      if (u.kind) { rec.kind = u.kind; rec.icon.textContent = ICON[u.kind] || "🔧"; }
       if (u.status) { rec.st.className = "tool-st " + u.status; rec.st.textContent = u.status === "completed" ? "✓" : u.status === "failed" ? "✕" : "…"; }
       if (u.locations && u.locations.length) {
         rec.locations = u.locations;
@@ -556,7 +566,7 @@
         rec.body.replaceChildren(...(rec.cmd ? [rec.cmd] : []), box);
         if (u.content.some((c) => c.type === "diff")) rec.card.classList.add("open", "has-diff");
       }
-      if (u.status === "completed" && (rec.kind === "edit" || rec.kind === "delete" || rec.kind === "move" || rec.kind === "execute")) refreshSoon();
+      if (!hist && u.status === "completed" && (rec.kind === "edit" || rec.kind === "delete" || rec.kind === "move" || rec.kind === "execute")) refreshSoon();
     }
 
     // "Continue in Zed": folder + Claude session id for `claude --resume`.
@@ -688,9 +698,13 @@
       return h("div", { class: "bubble" }, rest.trim() || null, pics);
     }
 
-    function apply(ev) {
+    // Outcomes seen so far, for messages and requests of older history that is loaded later.
+    const delivered = new Map(), deletedInbox = new Set(), resolved = new Map();
+    function apply(ev, mode) {
+      const old = mode === "hist";
       switch (ev.kind) {
         case "inbox": {
+          if (deletedInbox.has(ev.id)) break;
           breakText();
           const state = h("span", { class: "inbox-state muted small" }, T("ws.inbox_waiting"));
           const del = h("button", { type: "button", class: "inbox-del", title: T("ws.inbox_delete"), onclick: async () => {
@@ -703,15 +717,18 @@
             bubble(ev.text));
           inboxEls.set(ev.id, { el, state, del });
           add(el);
+          if (delivered.has(ev.id)) apply({ kind: "inbox_delivered", ids: [ev.id], via: delivered.get(ev.id) }, mode);
           break;
         }
         case "inbox_delivered":
           for (const id of ev.ids || []) {
+            delivered.set(id, ev.via);
             const m = inboxEls.get(id), st = m && m.state;
             if (st) { m.del.remove(); st.textContent = "✓ " + T(ev.via === "hook" ? "ws.inbox_hook" : "ws.inbox_prompt"); st.classList.add("ok"); }
           }
           break;
         case "inbox_deleted":
+          deletedInbox.add(ev.id);
           inboxEls.get(ev.id)?.el.remove();
           inboxEls.delete(ev.id);
           break;
@@ -741,7 +758,7 @@
             case "tool_call": {
               breakText();
               const rec = tools.get(u.toolCallId) || toolCard(u);
-              if (!rec.card.isConnected) add(rec.card);
+              if (!rec.card.parentNode) add(rec.card);
               updateTool(rec, u);
               break;
             }
@@ -752,6 +769,7 @@
               break;
             }
             case "plan": {
+              if (old && planEl) break;
               const entries = u.entries || [];
               const list = h("ul", { class: "plan-list" }, ...entries.map((e) => h("li", { class: "plan-" + e.status }, h("span", { class: "pmark" }, e.status === "completed" ? "☑" : e.status === "in_progress" ? "▶" : "☐"), e.content)));
               if (!planEl) { planEl = h("div", { class: "plan" }); add(planEl); }
@@ -759,9 +777,11 @@
               break;
             }
             case "current_mode_update":
+              if (old) break;
               if (modeEl && u.currentModeId) modeEl.value = u.currentModeId;
               break;
             case "config_option_update":
+              if (old) break;
               for (const o of u.configOptions || []) {
                 if (o.id === "model" && modelEl && o.currentValue) modelEl.value = o.currentValue;
                 if (o.id === "mode" && modeEl && o.currentValue) modeEl.value = o.currentValue;
@@ -769,6 +789,7 @@
               }
               break;
             case "usage_update": {
+              if (old) break;
               const el = $("#ws-usage");
               if (el && u.used != null && u.size) el.textContent = `context ${Math.round((100 * u.used) / u.size)}%`;
               break;
@@ -779,15 +800,18 @@
         case "permission":
           breakText();
           add(permissionCard(ev));
-          asks.add(ev.request_id); showWaiting();
+          if (resolved.has(ev.request_id)) apply(resolved.get(ev.request_id), "hist");
+          else if (!old) { asks.add(ev.request_id); showWaiting(); }
           break;
         case "elicitation":
           breakText();
           add(elicitationCard(ev));
-          asks.add(ev.request_id); showWaiting();
+          if (resolved.has(ev.request_id)) apply(resolved.get(ev.request_id), "hist");
+          else if (!old) { asks.add(ev.request_id); showWaiting(); }
           break;
         case "elicitation_resolved": {
-          asks.delete(ev.request_id); showWaiting();
+          resolved.set(ev.request_id, ev);
+          if (!old) { asks.delete(ev.request_id); showWaiting(); }
           const card = elicits.get(ev.request_id);
           if (card) {
             const r = ev.response || {};
@@ -808,7 +832,8 @@
           break;
         }
         case "permission_resolved": {
-          asks.delete(ev.request_id); showWaiting();
+          resolved.set(ev.request_id, ev);
+          if (!old) { asks.delete(ev.request_id); showWaiting(); }
           const p = perms.get(ev.request_id);
           if (p) {
             p.btns.querySelectorAll("button").forEach((b) => { b.disabled = true; if (b.dataset.opt === ev.optionId) b.classList.add("chosen"); });
@@ -818,6 +843,11 @@
           break;
         }
         case "status":
+          if (old) {
+            if (ev.error && !(ev.status === "ended" && histStatus === "ended")) add(errBox(ev.error));
+            histStatus = ev.status || histStatus;
+            break;
+          }
           setStatus(ev.status);
           if (ev.cwd) CWD = ev.cwd;
           if (ev.cwd || ev.agent_session_id) showContinue(ev.cwd, ev.agent_session_id);
@@ -832,13 +862,14 @@
           if (ev.cwd && bornHere) { bornHere = false; syncRoots(); }
           if ((ev.status === "ended" || ev.status === "error") && OWN_ROOT.startsWith("session:")) syncRoots();
           // After "End session" the killed agent still sends the tail of its log: that is not an error.
-          if (ev.error && !(ev.status === "ended" && lastEvStatus === "ended")) add(errBox(ev.error));
+          if (ev.error && mode !== "prelude" && !(ev.status === "ended" && lastEvStatus === "ended")) add(errBox(ev.error));
           lastEvStatus = ev.status || lastEvStatus;
           break;
         case "task": {
           // The agent claimed another task: this session now belongs to it.
           breakText();
           add(h("div", { class: "turn-end" }, `↪ ${T("ws.now_on")} `, h("a", { href: `/t/${ev.task_id}` }, ev.title)));
+          if (old) break;
           const el = $("#ws-task"), a = el.querySelector("a");
           el.hidden = false; a.href = `/t/${ev.task_id}`; a.textContent = ev.title; TASK = String(ev.task_id);
           break;
@@ -846,7 +877,7 @@
         case "turn_end":
           breakText();
           add(h("div", { class: "turn-end" }, `— ${T("ws.turn_end")}` + (ev.stopReason && ev.stopReason !== "end_turn" ? ` (${ev.stopReason})` : "") + " —"));
-          refreshSoon();
+          if (!old) refreshSoon();
           break;
         case "error":
           breakText();
@@ -859,13 +890,47 @@
     let bornHere = !!statusEl && statusEl.dataset.status === "starting";
     if (bornHere) treeEl.replaceChildren(h("p", { class: "muted small" }, T("ws.status.starting") + "…"));
     if (statusEl) setStatus(statusEl.dataset.status);
-    const es = new EventSource(`/api/sessions/${SID}/events`);
+    // Only the end of a long chat is loaded; older parts come when scrolled up to them.
+    const PAGE = Number(new URLSearchParams(location.search).get("page")) || 300;
+    let firstSeq = 0, loadingOld = false, histStatus = "";
+    const es = new EventSource(`/api/sessions/${SID}/events?tail=${PAGE}`);
+    es.addEventListener("prelude", (m) => { try { apply(JSON.parse(m.data), "prelude"); } catch (e) { console.error(e); } });
+    es.addEventListener("first", (m) => { firstSeq = Number(m.data) || 0; setTimeout(loadOlder, 100); });
     es.onmessage = (m) => {
       const seq = Number(m.lastEventId || 0);
       if (seq && seq <= lastSeq) return; // replay after reconnect
       if (seq) lastSeq = seq;
       try { apply(JSON.parse(m.data)); } catch (e) { console.error(e); }
     };
+    const olderBox = h("div", { class: "older muted small" });
+    log.prepend(olderBox);
+    async function loadOlder() {
+      // Also while the chat does not fill the window yet (nothing to scroll).
+      if (loadingOld || firstSeq <= 1 || (log.scrollTop > 600 && log.scrollHeight > log.clientHeight + 10)) return;
+      loadingOld = true;
+      olderBox.textContent = T("ws.loading_older");
+      try {
+        const { events } = await getJSON(`/api/sessions/${SID}/history?before=${firstSeq}&limit=${PAGE}`);
+        // Text being streamed at the end of the chat must not continue in the older part.
+        const keep = { assistant, assistantText, thought, thoughtText };
+        flushAssistant(); assistant = null; assistantText = ""; thought = null; thoughtText = "";
+        hist = h("div", { class: "older-page" }); histStatus = "";
+        for (const [seq, data] of events) { try { apply(JSON.parse(data), "hist"); } catch (e) { console.error(e); } firstSeq = seq; }
+        if (raf) { cancelAnimationFrame(raf); raf = 0; }
+        flushAssistant();
+        const page = hist; hist = null;
+        ({ assistant, assistantText, thought, thoughtText } = keep);
+        if (!events.length) firstSeq = 0; else firstSeq = events[0][0];
+        // Keep what the user is looking at in place.
+        const below = log.scrollHeight - log.scrollTop;
+        olderBox.after(page);
+        log.scrollTop = log.scrollHeight - below; lastTop = log.scrollTop;
+      } catch (e) { olderBox.textContent = e.message; loadingOld = false; return; }
+      olderBox.textContent = "";
+      loadingOld = false;
+      if (firstSeq > 1) setTimeout(loadOlder, 50);
+    }
+    log.addEventListener("scroll", () => { if (log.scrollTop < 600) loadOlder(); }, { passive: true });
 
     // Images waiting to be sent with the message: pasted, dropped, or picked with the button.
     let pics = [];

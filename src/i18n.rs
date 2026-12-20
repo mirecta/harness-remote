@@ -430,6 +430,7 @@ const TABLE: &[(&str, &str, &str, &str)] = &[
     ("sess.dispatcher_hint", "Does not work on tasks itself: starts agents on tasks, steers them and is told about project events. Talk to it in its chat.", "Sám na taskoch nerobí: spúšťa na ne agentov, usmerňuje ich a dostáva udalosti projektu. Bavíš sa s ním v jeho chate.", "Sám na úkolech nepracuje: spouští na ně agenty, usměrňuje je a dostává události projektu. Bavíš se s ním v jeho chatu."),
     ("ws.cancel", "Interrupt", "Prerušiť", "Přerušit"),
     ("ws.stop", "End session", "Ukončiť session", "Ukončit session"),
+    ("ws.loading_older", "Loading older messages…", "Načítavam staršie správy…", "Načítám starší zprávy…"),
     ("ws.stop_confirm", "End this agent session? The agent process will be stopped.", "Ukončiť túto session? Proces agenta sa zastaví.", "Ukončit tuto session? Proces agenta se zastaví."),
     ("ws.prompt_ph", "Message for Claude… (Ctrl+Enter to send)", "Správa pre Claude… (Ctrl+Enter odošle)", "Zpráva pro Claude… (Ctrl+Enter odešle)"),
     ("ws.root", "Folder", "Priečinok", "Složka"),
