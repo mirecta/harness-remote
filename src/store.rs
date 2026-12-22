@@ -940,7 +940,7 @@ impl Store {
             bail!("attachment #{id} does not belong to task #{task_id}");
         }
         sqlx::query("DELETE FROM attachments WHERE id = ?").bind(id).execute(&self.pool).await?;
-        let _ = tokio::fs::remove_file(self.cfg.files_dir().join(&a.path)).await;
+        self.remove_file(&a.path).await;
         let task = self.task(task_id).await?;
         self.event(Some(task.project_id), Some(task_id), "comment", author, &format!("🗑 {}", a.filename), json!({"deleted_attachment": id})).await?;
         Ok(())
@@ -959,7 +959,7 @@ impl Store {
         sqlx::query(&format!("DELETE FROM agent_sessions WHERE id IN (SELECT s.id FROM agent_sessions s WHERE {ONLY_ON_TASK})")).bind(id).execute(&self.pool).await?;
         sqlx::query("DELETE FROM tasks WHERE id = ?").bind(id).execute(&self.pool).await?;
         for p in paths {
-            let _ = tokio::fs::remove_file(self.cfg.files_dir().join(&p)).await;
+            self.remove_file(&p).await;
         }
         let _ = tokio::fs::remove_dir(self.cfg.files_dir().join(id.to_string())).await; // only when empty
         self.event(Some(task.project_id), None, "comment", author, &format!("🗑 #{} {}", task.id, task.title), json!({"deleted_task": id}))
@@ -1015,7 +1015,7 @@ impl Store {
             return Ok(true);
         }
         for (p, _) in &gone {
-            let _ = tokio::fs::remove_file(self.cfg.files_dir().join(p)).await;
+            self.remove_file(p).await;
         }
         let task = self.task(id).await?;
         let mb = gone.iter().map(|(_, n)| n).sum::<i64>() as f64 / 1024.0 / 1024.0;
@@ -1052,6 +1052,18 @@ impl Store {
 
     pub fn attachment_path(&self, a: &Attachment) -> std::path::PathBuf {
         self.cfg.files_dir().join(&a.path)
+    }
+
+    /// Small preview of an image attachment, made on first use and kept next to the file.
+    pub fn thumb_path(&self, a: &Attachment) -> std::path::PathBuf {
+        self.cfg.files_dir().join(format!("{}.thumb", a.path))
+    }
+
+    /// Removes a stored file and its preview.
+    async fn remove_file(&self, path: &str) {
+        let full = self.cfg.files_dir().join(path);
+        let _ = tokio::fs::remove_file(&full).await;
+        let _ = tokio::fs::remove_file(format!("{}.thumb", full.display())).await;
     }
 
     // ---------------------------------------------------------------- memory

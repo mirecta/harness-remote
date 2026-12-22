@@ -807,6 +807,11 @@ async fn criterion_delete(State(app): State<App>, Path((id, cid)): Path<(i64, i6
 async fn file(State(app): State<App>, Path(id): Path<i64>, Query(q): Query<HashMap<String, String>>, headers: HeaderMap) -> R {
     use tokio::io::{AsyncReadExt, AsyncSeekExt};
     let a = app.store.attachment(id).await?;
+    if q.contains_key("thumb") && a.mime.starts_with("image/") && a.mime != "image/svg+xml" {
+        if let Some(r) = thumb(&app, &a).await {
+            return Ok(r);
+        }
+    }
     let mut f = tokio::fs::File::open(app.store.attachment_path(&a)).await?;
     let size = f.metadata().await?.len();
     // SVG and HTML could run scripts on our origin: serve them as downloads.
@@ -850,6 +855,32 @@ async fn file(State(app): State<App>, Path(id): Path<i64>, Query(q): Query<HashM
         Ok::<_, std::io::Error>((n > 0).then_some((buf, f)))
     });
     Ok(res.header(header::CONTENT_LENGTH, len).body(Body::from_stream(body))?)
+}
+
+/// Serves the cached preview of an image, making it first. None = use the original.
+async fn thumb(app: &App, a: &crate::model::Attachment) -> Option<Response> {
+    let path = app.store.thumb_path(a);
+    let data = match tokio::fs::read(&path).await {
+        Ok(d) => d,
+        Err(_) => {
+            let orig = app.store.attachment_path(a);
+            let made = tokio::task::spawn_blocking(move || std::fs::read(orig).ok().map(|b| crate::images::thumbnail(&b, 800))).await.ok()??;
+            // None = the original is small already (or not decodable): remember that with an empty file.
+            let data = made.map(|m| m.0).unwrap_or_default();
+            let _ = tokio::fs::write(&path, &data).await;
+            data
+        }
+    };
+    if data.is_empty() {
+        return None;
+    }
+    let mime = if data.starts_with(b"\x89PNG") { "image/png" } else { "image/jpeg" };
+    Response::builder()
+        .header(header::CONTENT_TYPE, mime)
+        .header(header::CACHE_CONTROL, "private, max-age=31536000, immutable")
+        .header("X-Content-Type-Options", "nosniff")
+        .body(Body::from(data))
+        .ok()
 }
 
 /// First and last byte of a single `Range: bytes=…`. None = ignore the header and send everything, Err = out of bounds.

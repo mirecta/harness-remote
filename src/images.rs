@@ -26,3 +26,22 @@ pub fn for_agent(bytes: &[u8], max_px: u32) -> Result<(Vec<u8>, &'static str)> {
     enc.encode_image(&rgb)?;
     Ok((out, "image/jpeg"))
 }
+
+/// Preview for the board and task pages: long side at most `max_px`, JPEG (PNG when transparent).
+/// None when the original is already small or cannot be decoded.
+pub fn thumbnail(bytes: &[u8], max_px: u32) -> Option<(Vec<u8>, &'static str)> {
+    let img = image::load_from_memory(bytes).ok()?;
+    let (w, h) = img.dimensions();
+    if w.max(h) <= max_px && bytes.len() < 300 * 1024 {
+        return None;
+    }
+    let img = if w.max(h) > max_px { img.resize(max_px, max_px, image::imageops::FilterType::Triangle) } else { img };
+    let mut out = Vec::new();
+    if img.color().has_alpha() {
+        img.write_to(&mut Cursor::new(&mut out), ImageFormat::Png).ok()?;
+        return (out.len() < bytes.len()).then_some((out, "image/png"));
+    }
+    let rgb = image::DynamicImage::ImageRgb8(img.to_rgb8());
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 82).encode_image(&rgb).ok()?;
+    Some((out, "image/jpeg"))
+}
