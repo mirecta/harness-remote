@@ -300,6 +300,7 @@ pub async fn run(args: WorkerArgs) -> Result<()> {
     let state = Arc::new(State { cfg, projects, out: out_tx, sessions: Mutex::new(HashMap::new()), stopped: Mutex::new(Default::default()), starting: Mutex::new(HashMap::new()), tree_lock: tokio::sync::Mutex::new(()) });
     let out_rx = Arc::new(tokio::sync::Mutex::new(out_rx));
     tokio::spawn(watch_projects(state.clone(), path.clone()));
+    tokio::spawn(restart_when_updated(state.clone()));
     tokio::spawn(serve_inbox(state.clone(), inbox_sock));
 
     let mut backoff = 2;
@@ -437,6 +438,27 @@ async fn watch_projects(state: Arc<State>, cfg_path: PathBuf) {
                 }
             }
             Err(e) => eprintln!("projects not reloaded: {e:#}"),
+        }
+    }
+}
+
+/// After `install-worker.sh --when-idle` replaced the binary: exit (systemd starts the new one) as soon as
+/// no agent is in the middle of a turn. Agents that only wait for a prompt end with it.
+async fn restart_when_updated(st: Arc<State>) {
+    // Only under systemd, which restarts us.
+    if std::env::var_os("INVOCATION_ID").is_none() {
+        return;
+    }
+    loop {
+        tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+        let replaced = std::fs::read_link("/proc/self/exe").map(|p| p.to_string_lossy().ends_with(" (deleted)")).unwrap_or(false);
+        if !replaced {
+            continue;
+        }
+        let busy = st.sessions.lock().unwrap().values().any(|s| s.running.load(Ordering::SeqCst) > 0) || !st.starting.lock().unwrap().is_empty();
+        if !busy {
+            eprintln!("a new harnessr is installed and no agent is working: restarting");
+            std::process::exit(0);
         }
     }
 }
