@@ -40,6 +40,31 @@ fn mfa_brake(app: &App, failed: bool) -> Result<(), String> {
     Ok(())
 }
 
+// ------------------------------------------------------------- Claude accounts
+
+/// Claude accounts saved on a worker (names only; the logins stay on the machine).
+pub async fn claude_accounts(State(app): State<App>, Path(worker): Path<String>) -> R {
+    let v = app.hub.request(&worker, "claude.accounts", serde_json::json!({}), std::time::Duration::from_secs(20)).await?;
+    Ok(axum::Json(v).into_response())
+}
+
+#[derive(Deserialize)]
+pub struct AccountAction {
+    action: String,
+    id: String,
+}
+
+pub async fn claude_account_action(State(app): State<App>, Path(worker): Path<String>, axum::Json(b): axum::Json<AccountAction>) -> R {
+    let method = match b.action.as_str() {
+        "switch" => "claude.switch",
+        "forget" => "claude.forget",
+        _ => return Ok((StatusCode::BAD_REQUEST, "unknown action").into_response()),
+    };
+    app.hub.request(&worker, method, serde_json::json!({"id": b.id}), std::time::Duration::from_secs(20)).await?;
+    let v = app.hub.request(&worker, "claude.accounts", serde_json::json!({}), std::time::Duration::from_secs(20)).await?;
+    Ok(axum::Json(v).into_response())
+}
+
 // ------------------------------------------------------------- pages
 
 pub async fn desktops_page(State(app): State<App>, headers: HeaderMap) -> R {

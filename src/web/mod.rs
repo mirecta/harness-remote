@@ -120,6 +120,7 @@ pub async fn serve(store: Store) -> anyhow::Result<()> {
         .route("/api/rdp/{worker}", get(rdp::rdp_ws))
         .route("/desktops", get(rdp::desktops_page))
         .route("/desktops/{worker}", get(rdp::desktop_page))
+        .route("/desktops/{worker}/claude", get(rdp::claude_accounts).post(rdp::claude_account_action))
         .route("/mfa", get(rdp::mfa_page).post(rdp::mfa_submit))
         .route("/settings/totp/start", post(rdp::totp_start))
         .route("/settings/totp/confirm", post(rdp::totp_confirm))

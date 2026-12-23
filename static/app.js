@@ -504,3 +504,42 @@ document.querySelectorAll("form.machine-add").forEach((form) => {
   new IntersectionObserver(([e]) => { head.classList.toggle("stuck", !e.isIntersecting && e.boundingClientRect.top < innerHeight / 2); measure(); },
     { rootMargin: `-${top ? top.offsetHeight + 1 : 1}px 0px 0px 0px` }).observe(mark);
 })();
+
+// Machines page: Claude accounts saved on each worker, switch the whole machine to another one.
+document.querySelectorAll(".claude-acc[data-worker]").forEach((box) => {
+  const d = box.dataset, url = `/desktops/${encodeURIComponent(d.worker)}/claude`;
+  const el = (tag, attrs, ...kids) => { const e = document.createElement(tag); Object.assign(e, attrs || {}); e.append(...kids.filter((k) => k != null)); return e; };
+  const name = (a) => [a.email || a.id, a.org].filter(Boolean).join(" · ");
+  const errText = async (r) => { const t = await r.text(); const m = new DOMParser().parseFromString(t, "text/html").querySelector(".error"); return (m ? m.textContent : t).trim(); };
+  const fail = (msg) => { box.replaceChildren(el("p", { className: "small error", textContent: /unknown method|claude\.accounts/.test(msg) ? d.old : msg })); };
+  const render = (v) => {
+    const kids = [el("div", { className: "small acc-title" }, el("strong", { textContent: d.title }))];
+    if (!v.accounts.length) kids.push(el("p", { className: "small muted", textContent: d.none }));
+    const list = el("ul", { className: "acc-list" });
+    for (const a of v.accounts) {
+      const li = el("li", { className: a.current ? "on" : "" },
+        el("span", { className: "grow" }, el("span", { textContent: name(a) }), a.plan ? el("span", { className: "muted", textContent: ` (${a.plan})` }) : null));
+      if (a.current) li.append(el("span", { className: "chip on", textContent: "✓ " + d.now }));
+      else {
+        li.append(el("button", { type: "button", className: "primary small-btn", textContent: d.switch, onclick: () => {
+          if (!confirm(v.running ? `${v.running} ${d.running} ${name(a)}?` : `${d.switch}: ${name(a)}?`)) return;
+          act("switch", a.id);
+        } }));
+        li.append(el("button", { type: "button", className: "small-btn", title: d.forget, textContent: "✕", onclick: () => { if (confirm(`${d.forgetAsk} ${name(a)}?`)) act("forget", a.id); } }));
+      }
+      list.append(li);
+    }
+    if (v.accounts.length) kids.push(list);
+    kids.push(el("p", { className: "small muted", textContent: d.hint }));
+    box.replaceChildren(...kids);
+  };
+  const act = async (action, id) => {
+    box.querySelectorAll("button").forEach((b) => (b.disabled = true));
+    try {
+      const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action, id }) });
+      if (!r.ok) return fail(await errText(r));
+      render(await r.json());
+    } catch (e) { fail(String(e)); }
+  };
+  fetch(url).then(async (r) => (r.ok ? render(await r.json()) : fail(await errText(r)))).catch((e) => fail(String(e)));
+});

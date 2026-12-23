@@ -99,7 +99,7 @@ fn expand(p: &str) -> PathBuf {
     }
 }
 
-fn home() -> PathBuf {
+pub fn home() -> PathBuf {
     std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/"))
 }
 
@@ -743,6 +743,9 @@ async fn handle(st: &Arc<State>, method: &str, p: &Value) -> Result<Value> {
             Ok(json!({"output": out}))
         }
         "project.add" => project_add(p).await,
+        "claude.accounts" => crate::accounts::list(st.sessions.lock().unwrap().len()),
+        "claude.switch" => crate::accounts::switch(p["id"].as_str().unwrap_or("")).map(|_| json!({})),
+        "claude.forget" => crate::accounts::forget(p["id"].as_str().unwrap_or("")).map(|_| json!({})),
         "tunnel.open" => {
             let id = p["id"].as_str().filter(|s| s.len() >= 16 && s.chars().all(|c| c.is_ascii_alphanumeric())).ok_or_else(|| anyhow!("bad tunnel id"))?;
             // "rdp": raw bytes (native clients). "rdp-relay": the browser client, which cannot do the TLS

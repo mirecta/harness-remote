@@ -17,6 +17,11 @@
     {% elif w.online %}
       <p class="small muted">{{ t("desk.no_rdp") }}</p>
     {% endif %}
+    {% if w.online %}
+    <div class="claude-acc" data-worker="{{ w.name }}" data-loading="{{ t("acc.loading") }}" data-none="{{ t("acc.none") }}" data-switch="{{ t("acc.switch") }}"
+      data-forget="{{ t("acc.forget") }}" data-forget-ask="{{ t("acc.forget_ask") }}" data-running="{{ t("acc.running") }}" data-hint="{{ t("acc.hint") }}"
+      data-title="{{ t("acc.title") }}" data-now="{{ t("acc.now") }}" data-old="{{ t("acc.old_worker") }}"><p class="small muted">{{ t("acc.loading") }}</p></div>
+    {% endif %}
   </div>
 {% else %}
   <p class="muted">{{ t("dash.no_workers") }}</p>
