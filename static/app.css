@@ -68,7 +68,7 @@ hr { border: 0; border-top: 1px solid var(--line); }
 header.top {
   position: sticky; top: 0; z-index: 30;
   display: flex; align-items: center; justify-content: space-between; gap: 1rem;
-  padding: .7rem 1.6rem; background: var(--header-bg); border-bottom: 1px solid var(--line);
+  padding: .7rem 1.6rem; background: var(--bg); border-bottom: 1px solid var(--line);
   backdrop-filter: saturate(1.6) blur(14px); -webkit-backdrop-filter: saturate(1.6) blur(14px);
 }
 .logo { display: inline-flex; align-items: center; gap: .5rem; font-weight: 750; font-size: 1.05rem; letter-spacing: -.02em; color: var(--text); }
