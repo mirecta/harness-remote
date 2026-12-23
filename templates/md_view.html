@@ -26,11 +26,11 @@
   out.querySelectorAll("img[src]").forEach((img) => {
     const raw = img.getAttribute("src");
     if (/^(https?:|data:|\/)/.test(raw)) return;
-    const name = decodeURIComponent(raw.split(/[?#]/)[0]).split("/").pop();
+    const name = decodeURIComponent(raw.split(/[?#]/)[0]).split('/').pop();
     const id = d.files[name];
     if (id) {
       img.src = `/files/${id}`;
-      const a = document.createElement("a"); a.className = "thumb md-img"; a.href = `/files/${id}`; a.title = img.alt || name;
+      const a = document.createElement('a'); a.className = "thumb md-img"; a.href = `/files/${id}`; a.title = img.alt || name;
       img.replaceWith(a); a.append(img);
     }
   });
