@@ -3,7 +3,7 @@
 {% block title %}#{{ task.id }} {{ task.title }} · harnessr{% endblock %}
 {% block content %}
 <div class="crumbs small"><a href="/p/{{ project.slug }}">← {{ project.name }}</a></div>
-<div class="row between head">
+<div class="row between head task-head">
   <h1><span class="muted">#{{ task.id }}</span> {{ task.title }}</h1>
   <div class="row">{{ m.prio(task.priority) }} {{ m.status(task.status) }}</div>
 </div>

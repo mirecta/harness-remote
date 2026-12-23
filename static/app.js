@@ -487,3 +487,20 @@ document.querySelectorAll("form.machine-add").forEach((form) => {
     if (!e.target.closest("summary, #nav-toggle")) { e.preventDefault(); e.stopPropagation(); }
   }, true);
 })();
+
+// Sticky task title: sit right under the top bar, shrink once it sticks.
+(() => {
+  const head = document.querySelector(".task-head"), top = document.querySelector("header.top");
+  if (!head) return;
+  const root = document.documentElement.style;
+  const measure = () => {
+    root.setProperty("--top-h", (top ? top.offsetHeight : 0) + "px");
+    root.setProperty("--head-h", head.offsetHeight + "px");
+  };
+  measure();
+  addEventListener("resize", measure);
+  const mark = document.createElement("div");
+  head.before(mark);
+  new IntersectionObserver(([e]) => { head.classList.toggle("stuck", !e.isIntersecting && e.boundingClientRect.top < innerHeight / 2); measure(); },
+    { rootMargin: `-${top ? top.offsetHeight + 1 : 1}px 0px 0px 0px` }).observe(mark);
+})();

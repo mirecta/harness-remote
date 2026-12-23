@@ -782,3 +782,13 @@ dialog.give form { padding: 1rem; margin: 0; } dialog.give p { margin: 0; }
 .give-list button { display: flex; flex-direction: column; align-items: flex-start; gap: .1rem; width: 100%; height: auto; padding: .5rem .7rem; text-align: left; }
 .give-list .clip { max-width: 100%; }
 @media (max-width: 1000px) { .card-give { opacity: 1; height: 2rem; padding: 0 .7rem; margin-top: -.35rem; margin-bottom: -.35rem; } }
+/* Task title stays in view while scrolling. */
+.task-head { position: sticky; top: var(--top-h, 54px); z-index: 20; background: var(--bg); margin: 0 -.5rem .8rem; padding: .35rem .5rem; border-bottom: 1px solid transparent; transition: border-color .15s, box-shadow .15s; }
+.task-head.stuck { border-bottom-color: var(--line); box-shadow: 0 6px 12px -10px rgba(0,0,0,.35); }
+.task-head.stuck h1 { font-size: 1.15rem; margin: .1rem 0; }
+.task-head h1 { overflow-wrap: anywhere; }
+.task-side { top: calc(var(--top-h, 54px) + var(--head-h, 0px) + .8rem); }
+@media (max-width: 700px) {
+  .task-head.stuck h1 { font-size: 1rem; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .task-head.stuck > .row:last-child { display: none; }
+}
