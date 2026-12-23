@@ -278,6 +278,7 @@
         const toggle = h("button", { class: "small-btn", onclick: () => { source.hidden = !source.hidden; rendered.hidden = !rendered.hidden; toggle.textContent = source.hidden ? T("ws.source") : T("ws.rendered"); } }, T("ws.source"));
         actions.prepend(toggle);
         body.append(rendered, source);
+        window.hrMermaid && window.hrMermaid(rendered);
         return;
       }
       body.append(codeBlock(text, langOf(path)));

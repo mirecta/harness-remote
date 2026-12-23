@@ -543,3 +543,33 @@ document.querySelectorAll(".claude-acc[data-worker]").forEach((box) => {
   };
   fetch(url).then(async (r) => (r.ok ? render(await r.json()) : fail(await errText(r)))).catch((e) => fail(String(e)));
 });
+
+// Mermaid diagrams in rendered Markdown (```mermaid blocks). The library (~3.5 MB) loads only when a page has one.
+(() => {
+  let lib = null;
+  const load = () => lib || (lib = new Promise((ok, fail) => {
+    const s = document.createElement("script");
+    s.src = "/static/vendor/mermaid.min.js?v=11.17.2";
+    s.onload = () => ok(window.mermaid); s.onerror = fail;
+    document.head.append(s);
+  }));
+  const dark = () => { const t = document.documentElement.dataset.theme; return t ? t === "dark" : matchMedia("(prefers-color-scheme: dark)").matches; };
+  window.hrMermaid = async (root) => {
+    const blocks = [...(root || document).querySelectorAll("pre > code.language-mermaid")];
+    if (!blocks.length) return;
+    const nodes = blocks.map((code) => {
+      const div = document.createElement("div");
+      div.className = "mermaid";
+      div.textContent = code.textContent;
+      div.dataset.src = code.textContent;
+      code.parentElement.replaceWith(div);
+      return div;
+    });
+    try {
+      const m = await load();
+      m.initialize({ startOnLoad: false, securityLevel: "strict", theme: dark() ? "dark" : "default" });
+      await m.run({ nodes, suppressErrors: true });
+    } catch (e) { console.warn("mermaid", e); }
+  };
+  if (document.querySelector("pre > code.language-mermaid")) window.hrMermaid(document);
+})();

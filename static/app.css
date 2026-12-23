@@ -798,3 +798,8 @@ dialog.give form { padding: 1rem; margin: 0; } dialog.give p { margin: 0; }
 .acc-list li.on { border-color: color-mix(in srgb, var(--c-ok, #2a8) 50%, var(--line)); }
 .acc-list .small-btn { padding: .15rem .55rem; font-size: .8rem; min-height: 0; }
 .acc-list li { flex-wrap: wrap; overflow-wrap: break-word; } .acc-list .grow { min-width: 11rem; }
+.md-doc { max-width: 900px; padding: 1.2rem 1.4rem; background: var(--bg-elev); border: 1px solid var(--line); border-radius: var(--radius); }
+.md-doc img { max-width: 100%; }
+.md-src { white-space: pre-wrap; overflow-wrap: anywhere; max-width: 900px; }
+.mermaid { margin: .8rem 0; text-align: center; overflow-x: auto; }
+.mermaid svg { max-width: 100%; height: auto; }

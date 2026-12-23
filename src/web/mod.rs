@@ -81,6 +81,7 @@ pub async fn serve(store: Store) -> anyhow::Result<()> {
         .route("/t/{id}/criteria/{cid}/toggle", post(criterion_toggle))
         .route("/t/{id}/criteria/{cid}/delete", post(criterion_delete))
         .route("/files/{id}", get(file))
+        .route("/files/{id}/view", get(|State(app): State<App>, Path(id): Path<i64>| async move { md_view(&app, id, false).await }))
         .route("/api/notifications", get(notifications))
         .route("/storage", get(storage::page))
         .route("/storage/tasks", post(storage::tasks))
@@ -182,6 +183,7 @@ async fn static_file(Path(file): Path<String>) -> Response {
         "vendor/glsl.min.js" => "text/javascript",
         "vendor/marked.min.js" => "text/javascript",
         "vendor/purify.min.js" => "text/javascript",
+        "vendor/mermaid.min.js" => "text/javascript",
         // Browser RDP client, built from rust-rdp/web-client (see deploy/update-rdp-web.sh).
         "rdp/desktop.js" => "text/javascript",
         "rdp/rdp_web.js" => "text/javascript",
@@ -856,6 +858,28 @@ async fn file(State(app): State<App>, Path(id): Path<i64>, Query(q): Query<HashM
         Ok::<_, std::io::Error>((n > 0).then_some((buf, f)))
     });
     Ok(res.header(header::CONTENT_LENGTH, len).body(Body::from_stream(body))?)
+}
+
+/// Is this attachment a Markdown document (shown rendered on its own page)?
+pub(crate) fn is_markdown(a: &crate::model::Attachment) -> bool {
+    let f = a.filename.to_lowercase();
+    a.mime == "text/markdown" || f.ends_with(".md") || f.ends_with(".markdown")
+}
+
+/// A Markdown attachment rendered (with Mermaid diagrams); pictures it names by file name come from the same task.
+pub(crate) async fn md_view(app: &App, id: i64, viewer: bool) -> R {
+    let a = app.store.attachment(id).await?;
+    if !is_markdown(&a) || a.size > 5 * 1024 * 1024 {
+        return Ok(Redirect::to(&format!("/files/{id}")).into_response());
+    }
+    let text = String::from_utf8_lossy(&tokio::fs::read(app.store.attachment_path(&a)).await?).into_owned();
+    let (task, files) = match a.task_id {
+        Some(t) => (Some(app.store.task(t).await?), app.store.attachments(t).await?),
+        None => (None, vec![]),
+    };
+    let files: std::collections::HashMap<String, i64> = files.iter().map(|f| (f.filename.clone(), f.id)).collect();
+    let data = serde_json::json!({"text": text, "files": files}).to_string().replace("</", "<\\/");
+    app.page("md_view.html", context! { a, task, data, base => if viewer { "viewer_base.html" } else { "base.html" } })
 }
 
 /// Serves the cached preview of an image, making it first. None = use the original.

@@ -53,6 +53,14 @@ async fn route(app: &App, viewer: &Viewer, req: Request) -> R<Option<Response>> 
             let q = Query::try_from_uri(req.uri())?;
             file(State(app.clone()), Path(id), q, req.headers().clone()).await.map(Some)
         }
+        ["files", id, "view"] => {
+            let Ok(id) = id.parse() else { return Ok(None) };
+            let Some(task_id) = app.store.attachment(id).await?.task_id else { return Ok(None) };
+            if task(app, viewer, task_id).await?.is_none() {
+                return Ok(None);
+            }
+            md_view(app, id, true).await.map(Some)
+        }
         ["api", "changes"] => {
             let Query(q) = Query::<ChangesQuery>::try_from_uri(req.uri())?;
             changes(app, viewer, q).await

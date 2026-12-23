@@ -52,6 +52,8 @@
   <a href="/files/{{ a.id }}" target="_blank" title="{{ a.filename }}">🎬 {{ a.caption or a.filename }} <span class="muted">{{ a.size|filesize }}</span></a>
   <a class="dl-link" href="/files/{{ a.id }}?dl=1" download="{{ a.filename }}">⬇ {{ t("ws.download") }}</a>
 </div>
+{% elif a.mime == "text/markdown" or a.filename|lower is endingwith(".md") or a.filename|lower is endingwith(".markdown") %}
+<a class="file" href="/files/{{ a.id }}/view">📝 {{ a.filename }} <span class="muted">{{ a.size|filesize }}</span></a>
 {% else %}
 <a class="file" href="/files/{{ a.id }}" target="_blank">📎 {{ a.filename }} <span class="muted">{{ a.size|filesize }}</span></a>
 {% endif %}

@@ -1,0 +1,43 @@
+{% extends base %}
+{% block title %}{{ a.filename }} · harnessr{% endblock %}
+{% block content %}
+<div class="crumbs small">{% if task %}<a href="/t/{{ task.id }}">← #{{ task.id }} {{ task.title }}</a>{% endif %}</div>
+<div class="row between head">
+  <h1>📝 {{ a.filename }}</h1>
+  <div class="row">
+    <button type="button" class="small-btn" id="md-toggle" data-source="{{ t("ws.source") }}" data-rendered="{{ t("ws.rendered") }}">{{ t("ws.source") }}</button>
+    <a class="btn" href="/files/{{ a.id }}?dl=1" download="{{ a.filename }}">⬇ {{ t("ws.download") }}</a>
+  </div>
+</div>
+{% if a.caption %}<p class="muted">{{ a.caption }}</p>{% endif %}
+<article class="md mdview md-doc" id="md-out"></article>
+<pre class="md-src" id="md-src" hidden></pre>
+<script type="application/json" id="md-data">{{ data|safe }}</script>
+<script src="/static/vendor/marked.min.js?v={{ asset_v }}"></script>
+<script src="/static/vendor/purify.min.js?v={{ asset_v }}"></script>
+<script src="/static/vendor/highlight.min.js?v={{ asset_v }}"></script>
+<script>
+(() => {
+  const d = JSON.parse(document.getElementById("md-data").textContent);
+  const out = document.getElementById("md-out"), src = document.getElementById("md-src"), btn = document.getElementById("md-toggle");
+  out.innerHTML = DOMPurify.sanitize(marked.parse(d.text, { gfm: true }));
+  src.textContent = d.text;
+  // Pictures named by file name: the task's attachment of that name.
+  out.querySelectorAll("img[src]").forEach((img) => {
+    const raw = img.getAttribute("src");
+    if (/^(https?:|data:|\/)/.test(raw)) return;
+    const name = decodeURIComponent(raw.split(/[?#]/)[0]).split("/").pop();
+    const id = d.files[name];
+    if (id) {
+      img.src = `/files/${id}`;
+      const a = document.createElement("a"); a.className = "thumb md-img"; a.href = `/files/${id}`; a.title = img.alt || name;
+      img.replaceWith(a); a.append(img);
+    }
+  });
+  out.querySelectorAll("a[href]").forEach((a) => { if (/^https?:/.test(a.getAttribute("href"))) { a.target = "_blank"; a.rel = "noopener"; } });
+  window.hrMermaid && window.hrMermaid(out);
+  if (window.hljs) out.querySelectorAll("pre > code:not(.language-mermaid)").forEach((c) => { try { hljs.highlightElement(c); } catch (e) {} });
+  btn.onclick = () => { const s = src.hidden; src.hidden = !s; out.hidden = s; btn.textContent = s ? btn.dataset.rendered : btn.dataset.source; };
+})();
+</script>
+{% endblock %}
