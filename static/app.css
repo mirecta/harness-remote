@@ -803,3 +803,6 @@ dialog.give form { padding: 1rem; margin: 0; } dialog.give p { margin: 0; }
 .md-src { white-space: pre-wrap; overflow-wrap: anywhere; max-width: 900px; }
 .mermaid { margin: .8rem 0; text-align: center; overflow-x: auto; }
 .mermaid svg { max-width: 100%; height: auto; }
+.lightbox.loading figure::after { content: ""; position: absolute; top: 12px; left: 12px; width: 18px; height: 18px; border: 2px solid rgba(255,255,255,.35); border-top-color: #fff; border-radius: 50%; animation: lbspin .8s linear infinite; }
+.lightbox figure { position: relative; }
+@keyframes lbspin { to { transform: rotate(360deg); } }

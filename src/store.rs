@@ -1055,8 +1055,9 @@ impl Store {
     }
 
     /// Small preview of an image attachment, made on first use and kept next to the file.
-    pub fn thumb_path(&self, a: &Attachment) -> std::path::PathBuf {
-        self.cfg.files_dir().join(format!("{}.thumb", a.path))
+    /// `kind`: "thumb" (small, on the page) or "view" (screen size, in the image viewer).
+    pub fn thumb_path(&self, a: &Attachment, kind: &str) -> std::path::PathBuf {
+        self.cfg.files_dir().join(format!("{}.{kind}", a.path))
     }
 
     /// Removes a stored file and its preview.
@@ -1064,6 +1065,7 @@ impl Store {
         let full = self.cfg.files_dir().join(path);
         let _ = tokio::fs::remove_file(&full).await;
         let _ = tokio::fs::remove_file(format!("{}.thumb", full.display())).await;
+        let _ = tokio::fs::remove_file(format!("{}.view", full.display())).await;
     }
 
     // ---------------------------------------------------------------- memory

@@ -810,8 +810,9 @@ async fn criterion_delete(State(app): State<App>, Path((id, cid)): Path<(i64, i6
 async fn file(State(app): State<App>, Path(id): Path<i64>, Query(q): Query<HashMap<String, String>>, headers: HeaderMap) -> R {
     use tokio::io::{AsyncReadExt, AsyncSeekExt};
     let a = app.store.attachment(id).await?;
-    if q.contains_key("thumb") && a.mime.starts_with("image/") && a.mime != "image/svg+xml" {
-        if let Some(r) = thumb(&app, &a).await {
+    let kind = if q.contains_key("thumb") { Some(("thumb", 800)) } else if q.contains_key("view") { Some(("view", 1920)) } else { None };
+    if let (Some((kind, px)), true) = (kind, a.mime.starts_with("image/") && a.mime != "image/svg+xml") {
+        if let Some(r) = thumb(&app, &a, kind, px).await {
             return Ok(r);
         }
     }
@@ -883,13 +884,13 @@ pub(crate) async fn md_view(app: &App, id: i64, viewer: bool) -> R {
 }
 
 /// Serves the cached preview of an image, making it first. None = use the original.
-async fn thumb(app: &App, a: &crate::model::Attachment) -> Option<Response> {
-    let path = app.store.thumb_path(a);
+async fn thumb(app: &App, a: &crate::model::Attachment, kind: &str, px: u32) -> Option<Response> {
+    let path = app.store.thumb_path(a, kind);
     let data = match tokio::fs::read(&path).await {
         Ok(d) => d,
         Err(_) => {
             let orig = app.store.attachment_path(a);
-            let made = tokio::task::spawn_blocking(move || std::fs::read(orig).ok().map(|b| crate::images::thumbnail(&b, 800))).await.ok()??;
+            let made = tokio::task::spawn_blocking(move || std::fs::read(orig).ok().map(|b| crate::images::thumbnail(&b, px))).await.ok()??;
             // None = the original is small already (or not decodable): remember that with an empty file.
             let data = made.map(|m| m.0).unwrap_or_default();
             let _ = tokio::fs::write(&path, &data).await;

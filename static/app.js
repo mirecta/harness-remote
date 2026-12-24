@@ -300,12 +300,28 @@ document.querySelectorAll("form.machine-add").forEach((form) => {
       if (Math.abs(dx) > 50) show(at + (dx < 0 ? 1 : -1));
     });
   };
+  // Screen-size version of an attachment (the original can be several MB); other images as they are.
+  const big = (a) => (/^\/files\/\d+$/.test(a.getAttribute("href")) ? a.getAttribute("href") + "?view=1" : a.href);
+  let token = 0;
   const show = (i) => {
     if (!list.length) return;
     at = (i + list.length) % list.length;
-    const a = list[at];
+    const a = list[at], img = box.querySelector("img"), my = ++token;
     box.classList.remove("zoom");
-    box.querySelector("img").src = a.href;
+    // The thumbnail is cached already: show it at once, swap in the sharp one when it has arrived.
+    const small = a.querySelector("img")?.currentSrc;
+    img.src = small || big(a);
+    box.classList.toggle("loading", !!small);
+    const full = new Image();
+    full.onload = () => {
+      if (my !== token) return;
+      img.src = full.src; box.classList.remove("loading");
+      // Then the neighbours, one after another, so flipping is instant without slowing this one down.
+      const next = [1, -1].map((d) => list[(at + d + list.length) % list.length]).filter((n) => n && n !== a);
+      (function pre(k) { if (k < next.length && my === token) { const p = new Image(); p.onload = p.onerror = () => pre(k + 1); p.src = big(next[k]); } })(0);
+    };
+    full.onerror = () => { if (my === token) box.classList.remove("loading"); };
+    full.src = big(a);
     box.querySelector(".lb-cap").textContent = a.title || a.querySelector("img")?.alt || "";
     box.querySelector(".lb-n").textContent = list.length > 1 ? `${at + 1} / ${list.length}` : "";
     box.querySelector(".lb-orig").href = a.href;
@@ -314,8 +330,6 @@ document.querySelectorAll("form.machine-add").forEach((form) => {
     dl.hidden = !from;
     if (from) { dl.href = from.href; dl.download = from.download; dl.textContent = "⬇ " + from.title.split(" ")[0]; }
     box.querySelectorAll(".lb-prev, .lb-next").forEach((b) => (b.hidden = list.length < 2));
-    // Preload the neighbours so flipping is instant.
-    for (const d of [1, -1]) { const n = list[(at + d + list.length) % list.length]; if (n) new Image().src = n.href; }
   };
   const close = () => { box.classList.remove("open"); document.body.classList.remove("lb-on"); };
   document.addEventListener("click", (e) => {
