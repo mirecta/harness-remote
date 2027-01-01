@@ -61,6 +61,10 @@ async fn route(app: &App, viewer: &Viewer, req: Request) -> R<Option<Response>> 
             }
             md_view(app, id, true).await.map(Some)
         }
+        ["api", "attachments"] => {
+            let Query(q) = Query::<HashMap<String, String>>::try_from_uri(req.uri())?;
+            attachments_info(app, &q, Some(&viewer.projects)).await.map(Some)
+        }
         ["api", "changes"] => {
             let Query(q) = Query::<ChangesQuery>::try_from_uri(req.uri())?;
             changes(app, viewer, q).await

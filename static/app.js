@@ -587,3 +587,67 @@ document.querySelectorAll(".claude-acc[data-worker]").forEach((box) => {
   };
   if (document.querySelector("pre > code.language-mermaid")) window.hrMermaid(document);
 })();
+
+// "príloha #1234" / "attachment #1234" in agents' texts: a link with the file's name and size.
+(() => {
+  const KEY = /(?:pr[íi]loh|přílo|příloh|attachment)[\p{L}]*\s*(?:id\s*)?#(\d+)((?:\s*(?:,|a|and|&|\/)\s*#\d+)*)/giu;
+  const HAS = new RegExp(KEY.source, "iu");
+  const info = new Map(); let want = new Set(), timer = null;
+  const size = (n) => (n < 1024 ? n + " B" : n < 1048576 ? Math.round(n / 1024) + " kB" : (n / 1048576).toFixed(1) + " MB");
+  const label = (a, d) => {
+    a.textContent = `📎 ${d.filename} · ${size(d.size)}`;
+    a.title = `#${d.id} ${d.filename}`;
+    a.href = d.md ? `/files/${d.id}/view` : `/files/${d.id}`;
+    if (!d.md) a.target = "_blank";
+  };
+  const fill = () => {
+    timer = null;
+    const ids = [...want].filter((id) => !info.has(id)); want = new Set();
+    if (!ids.length) return paint();
+    for (const id of ids) info.set(id, null);
+    fetch(`/api/attachments?ids=${ids.join(",")}`).then((r) => (r.ok ? r.json() : [])).then((list) => {
+      for (const d of list) info.set(String(d.id), d);
+      paint();
+    }).catch(() => {});
+  };
+  const paint = () => document.querySelectorAll("a.att-ref:not(.done)").forEach((a) => {
+    const d = info.get(a.dataset.att);
+    if (d) { label(a, d); a.classList.add("done"); }
+  });
+  const scan = (root) => {
+    const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+      acceptNode: (n) => (n.parentElement.closest("a, code, pre, textarea, script, style") ? NodeFilter.FILTER_REJECT : HAS.test(n.data) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP),
+    });
+    const nodes = []; while (walk.nextNode()) nodes.push(walk.currentNode);
+    for (const n of nodes) {
+      const frag = document.createDocumentFragment(); let last = 0; KEY.lastIndex = 0;
+      for (const m of n.data.matchAll(KEY)) {
+        const first = m.index + m[0].indexOf("#");
+        frag.append(n.data.slice(last, first));
+        // Every "#N" of the match ("prílohy #1 a #2").
+        const part = n.data.slice(first, m.index + m[0].length);
+        let at = 0;
+        for (const r of part.matchAll(/#(\d+)/g)) {
+          frag.append(part.slice(at, r.index));
+          const a = document.createElement("a");
+          a.className = "att-ref"; a.dataset.att = r[1]; a.href = `/files/${r[1]}`; a.textContent = r[0];
+          frag.append(a); want.add(r[1]); at = r.index + r[0].length;
+        }
+        frag.append(part.slice(at)); last = m.index + m[0].length;
+      }
+      frag.append(n.data.slice(last));
+      n.replaceWith(frag);
+    }
+    if (want.size && !timer) timer = setTimeout(fill, 50);
+    else paint();
+  };
+  const roots = () => document.querySelectorAll(".md, .timeline, .chat, #log");
+  const start = () => roots().forEach(scan);
+  start();
+  // Chats and live pages render later: rescan what changed (batched).
+  let pending = new Set(), t2 = null;
+  new MutationObserver((muts) => {
+    for (const m of muts) { const el = m.target.nodeType === 1 ? m.target : m.target.parentElement; if (el && !el.closest("a.att-ref")) pending.add(el); }
+    if (!t2) t2 = setTimeout(() => { t2 = null; const els = [...pending]; pending = new Set(); els.forEach((e) => e.isConnected && scan(e)); }, 250);
+  }).observe(document.body, { childList: true, subtree: true, characterData: true });
+})();

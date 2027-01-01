@@ -96,6 +96,7 @@ pub async fn serve(store: Store) -> anyhow::Result<()> {
         .route("/settings/viewers/{id}", post(viewer::update))
         .route("/settings/viewers/{id}/delete", post(viewer::delete))
         .route("/api/changes", get(changes))
+        .route("/api/attachments", get(|State(app): State<App>, Query(q): Query<HashMap<String, String>>| async move { attachments_info(&app, &q, None).await }))
         .route("/api/tasks/{id}/move", post(api_move))
         .route("/api/tasks/{id}/delete", post(api_delete))
         .route("/t/{id}/shift", post(task_shift))
@@ -859,6 +860,24 @@ async fn file(State(app): State<App>, Path(id): Path<i64>, Query(q): Query<HashM
         Ok::<_, std::io::Error>((n > 0).then_some((buf, f)))
     });
     Ok(res.header(header::CONTENT_LENGTH, len).body(Body::from_stream(body))?)
+}
+
+/// Names and sizes of attachments an agent refers to ("príloha #1234"): `?ids=1,2,3`.
+/// `viewer`: only attachments of tasks in these projects.
+pub(crate) async fn attachments_info(app: &App, q: &HashMap<String, String>, viewer: Option<&[i64]>) -> R {
+    let mut out = Vec::new();
+    for id in q.get("ids").map(String::as_str).unwrap_or("").split(',').filter_map(|s| s.trim().parse::<i64>().ok()).take(50) {
+        let Ok(a) = app.store.attachment(id).await else { continue };
+        if let Some(projects) = viewer {
+            let Some(t) = a.task_id else { continue };
+            match app.store.task(t).await {
+                Ok(t) if projects.contains(&t.project_id) => {}
+                _ => continue,
+            }
+        }
+        out.push(serde_json::json!({"id": a.id, "filename": a.filename, "size": a.size, "mime": a.mime, "task_id": a.task_id, "md": is_markdown(&a)}));
+    }
+    Ok(axum::Json(out).into_response())
 }
 
 /// Is this attachment a Markdown document (shown rendered on its own page)?

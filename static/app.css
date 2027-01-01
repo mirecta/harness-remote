@@ -806,3 +806,5 @@ dialog.give form { padding: 1rem; margin: 0; } dialog.give p { margin: 0; }
 .lightbox.loading figure::after { content: ""; position: absolute; top: 12px; left: 12px; width: 18px; height: 18px; border: 2px solid rgba(255,255,255,.35); border-top-color: #fff; border-radius: 50%; animation: lbspin .8s linear infinite; }
 .lightbox figure { position: relative; }
 @keyframes lbspin { to { transform: rotate(360deg); } }
+a.att-ref { display: inline-block; padding: 0 .4rem; border: 1px solid var(--line); border-radius: 6px; background: var(--bg-hover); font-size: .92em; white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; }
+a.att-ref:hover { border-color: var(--accent); }
