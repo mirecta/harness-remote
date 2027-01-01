@@ -935,7 +935,9 @@ impl Hub {
                 let mut out = Vec::new();
                 for w in self.store.workers().await? {
                     let busy = self.store.live_agent_sessions(Some(&w.name)).await?.len();
-                    out.push(json!({"machine": w.name, "online": self.is_online(&w.name), "has_project": slug.is_empty() || self.worker_has_project(&w.name, slug), "live_sessions": busy}));
+                    let claude: Value = serde_json::from_str(&w.claude).unwrap_or_default();
+                    let models: Vec<Value> = claude["models"].as_array().into_iter().flatten().map(|m| json!(format!("{} ({})", m["id"].as_str().unwrap_or(""), m["name"].as_str().unwrap_or("")))).collect();
+                    out.push(json!({"machine": w.name, "online": self.is_online(&w.name), "has_project": slug.is_empty() || self.worker_has_project(&w.name, slug), "live_sessions": busy, "claude_code": claude["version"], "models": models}));
                 }
                 Ok(Value::Array(out))
             }
@@ -1053,7 +1055,9 @@ pub fn dispatcher_prompt(slug: &str, extra: &str, worker: &str) -> String {
         "You are the dispatcher (lead) of harnessr project `{slug}`, running on {worker}. You do not implement tasks yourself: \
 you plan with the human, start agents on tasks and steer them, and stay free to talk.\n\n\
 Tools (harnessr MCP): get_context / list_tasks to see the board; machines to see where agents can run; \
-start_agent(project, task_id, machine?, prompt?) to put an agent on a task (it works on its own branch/worktree); \
+start_agent(project, task_id, machine?, prompt?, model?) to put an agent on a task (it works on its own branch/worktree; \
+model = an id the machine lists, e.g. haiku, sonnet, claude-opus-5-6 — follow the project memory or the human on which model fits which task, \
+default: the machine's default); \
 agents to see who runs and whether one waits for a permission; agent_output(session_id) to read what an agent did; \
 message_agent(session_id or task_id, text) to tell a running agent something without interrupting it \
 (interrupt=true only when it must stop now); stop_agent(session_id).\n\n\
