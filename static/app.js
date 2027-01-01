@@ -590,7 +590,7 @@ document.querySelectorAll(".claude-acc[data-worker]").forEach((box) => {
 
 // "príloha #1234" / "attachment #1234" in agents' texts: a link with the file's name and size.
 (() => {
-  const KEY = /(?:pr[íi]loh|přílo|příloh|attachment)[\p{L}]*\s*(?:id\s*)?#(\d+)((?:\s*(?:,|a|and|&|\/)\s*#\d+)*)/giu;
+  const KEY = /(?<!\p{L})(?:pr[íi]lo[hzž]|přílo|attachment|s[úu]bor|soubor|file)[\p{L}]*\s*(?:id\s*)?#(\d+)((?:\s*(?:,|a|and|&|\/)\s*#\d+)*)/giu;
   const HAS = new RegExp(KEY.source, "iu");
   const info = new Map(); let want = new Set(), timer = null;
   const size = (n) => (n < 1024 ? n + " B" : n < 1048576 ? Math.round(n / 1024) + " kB" : (n / 1048576).toFixed(1) + " MB");
@@ -607,12 +607,15 @@ document.querySelectorAll(".claude-acc[data-worker]").forEach((box) => {
     for (const id of ids) info.set(id, null);
     fetch(`/api/attachments?ids=${ids.join(",")}`).then((r) => (r.ok ? r.json() : [])).then((list) => {
       for (const d of list) info.set(String(d.id), d);
+      // Not an attachment (or not one this account may see): plain text again.
+      for (const id of ids) if (!info.get(id)) { info.set(id, false); }
       paint();
     }).catch(() => {});
   };
   const paint = () => document.querySelectorAll("a.att-ref:not(.done)").forEach((a) => {
     const d = info.get(a.dataset.att);
     if (d) { label(a, d); a.classList.add("done"); }
+    else if (d === false) a.replaceWith(document.createTextNode(a.textContent));
   });
   const scan = (root) => {
     const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
