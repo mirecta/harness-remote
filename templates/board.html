@@ -58,6 +58,7 @@
       </div>
     </details>
     <details class="pop right"><summary class="btn">{{ t("board.project") }}</summary>
+      <div class="pop-body">
       <form method="post" action="/p/{{ project.slug }}/edit" class="stack">
         <input type="hidden" name="slug" value="{{ project.slug }}">
         <label>{{ t("common.name") }} <input name="name" value="{{ project.name }}"></label>
@@ -66,6 +67,12 @@
         <label class="check"><input type="checkbox" name="archived" {% if project.archived %}checked{% endif %}> {{ t("board.archived") }}</label>
         <button class="primary">{{ t("common.save") }}</button>
       </form>
+      <form method="post" action="/p/{{ project.slug }}/delete" class="stack project-delete" data-ask="{{ t("board.delete_ask") }}" data-slug="{{ project.slug }}"
+        onsubmit="const v = prompt(this.dataset.ask.replace('{slug}', this.dataset.slug)); if (v === null) return false; this.confirm.value = v; return true;">
+        <input type="hidden" name="confirm">
+        <button class="danger">🗑 {{ t("board.delete_project") }}</button>
+      </form>
+      </div>
     </details>
     </div>
     {{ m.start_form("/p/" ~ project.slug ~ "/sessions", start) }}

@@ -282,6 +282,36 @@ impl Store {
         self.project_by_id(id).await
     }
 
+    /// Deletes a project with all its tasks, chats, memory and files. Refused while an agent of it is running.
+    pub async fn delete_project(&self, id: i64) -> Result<()> {
+        let live: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM agent_sessions WHERE project_id = ? AND status NOT IN ('ended','error')")
+            .bind(id)
+            .fetch_one(&self.pool)
+            .await?;
+        if live > 0 {
+            bail!("{live} agent(s) of this project are still running: end them first");
+        }
+        let files: Vec<(String, Option<i64>)> = sqlx::query_as(
+            "SELECT path, task_id FROM attachments WHERE task_id IN (SELECT id FROM tasks WHERE project_id = ?1)
+               OR session_id IN (SELECT id FROM agent_sessions WHERE project_id = ?1)",
+        )
+        .bind(id)
+        .fetch_all(&self.pool)
+        .await?;
+        sqlx::query("DELETE FROM projects WHERE id = ?").bind(id).execute(&self.pool).await?;
+        let mut dirs = std::collections::HashSet::new();
+        for (p, _) in &files {
+            self.remove_file(p).await;
+            if let Some(d) = std::path::Path::new(p).parent().filter(|d| !d.as_os_str().is_empty()) {
+                dirs.insert(d.to_path_buf());
+            }
+        }
+        for d in dirs {
+            let _ = tokio::fs::remove_dir(self.cfg.files_dir().join(d)).await; // only when empty
+        }
+        Ok(())
+    }
+
     pub async fn update_project(&self, id: i64, name: &str, description: &str, repo_url: &str, archived: bool) -> Result<()> {
         sqlx::query("UPDATE projects SET name = ?, description = ?, repo_url = ?, archived = ? WHERE id = ?")
             .bind(name)

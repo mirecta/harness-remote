@@ -62,6 +62,7 @@ pub async fn serve(store: Store) -> anyhow::Result<()> {
         .route("/p/{slug}", get(board))
         .route("/p/{slug}/tasks", post(create_task))
         .route("/p/{slug}/edit", post(edit_project))
+        .route("/p/{slug}/delete", post(delete_project))
         .route("/p/{slug}/memory", get(project_memory).post(add_project_memory))
         .route("/memory", get(global_memory).post(add_global_memory))
         .route("/m/{id}", get(memory_edit).post(memory_save))
@@ -465,6 +466,21 @@ async fn edit_project(State(app): State<App>, Path(slug): Path<String>, Form(f):
     let p = app.store.project(&slug).await?;
     app.store.update_project(p.id, &f.name, &f.description, &f.repo_url, f.archived.is_some()).await?;
     back(format!("/p/{slug}"))
+}
+
+#[derive(Deserialize)]
+struct DeleteProjectForm {
+    #[serde(default)]
+    confirm: String,
+}
+
+async fn delete_project(State(app): State<App>, Path(slug): Path<String>, Form(f): Form<DeleteProjectForm>) -> R {
+    let p = app.store.project(&slug).await?;
+    if f.confirm.trim() != p.slug {
+        return Err(anyhow::anyhow!("{}", t("board.delete_mismatch")).into());
+    }
+    app.store.delete_project(p.id).await?;
+    back("/")
 }
 
 #[derive(Deserialize)]

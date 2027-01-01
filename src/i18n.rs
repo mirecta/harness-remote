@@ -231,6 +231,9 @@ const TABLE: &[(&str, &str, &str, &str)] = &[
     // board
     ("board.memory", "🧠 Memory & decisions", "🧠 Pamäť a rozhodnutia", "🧠 Paměť a rozhodnutí"),
     ("board.activity", "📜 Activity", "📜 Aktivita", "📜 Aktivita"),
+    ("board.delete_project", "Delete project", "Zmazať projekt", "Smazat projekt"),
+    ("board.delete_ask", "This deletes the project with ALL its tasks, attachments, agent chats and memory, for good. Type {slug} to confirm:", "Zmaže sa projekt so VŠETKÝMI taskami, prílohami, chatmi agentov a pamäťou, natrvalo. Pre potvrdenie napíš {slug}:", "Smaže se projekt se VŠEMI tasky, přílohami, chaty agentů a pamětí, natrvalo. Pro potvrzení napiš {slug}:"),
+    ("board.delete_mismatch", "The project was not deleted: the name you typed does not match.", "Projekt sa nezmazal: napísaný názov nesedí.", "Projekt se nesmazal: napsaný název nesedí."),
     ("board.project", "⚙ Project", "⚙ Projekt", "⚙ Projekt"),
     ("board.repo_url", "Repo URL", "Repo URL", "Repo URL"),
     ("board.archived", "Archived", "Archivovaný", "Archivovaný"),
