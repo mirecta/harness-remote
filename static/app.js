@@ -700,7 +700,13 @@ document.querySelectorAll("button.claude-update[data-worker]").forEach((btn) => 
       const r = await fetch("/desktops/" + encodeURIComponent(btn.dataset.worker) + "/claude-update", { method: "POST" });
       const text = await r.text();
       let msg = text;
-      try { const j = JSON.parse(text); msg = (j.log || "").trim().split("\n").slice(-3).join("\n"); } catch (e) {}
+      try { const j = JSON.parse(text); msg = (j.log || "").trim().split("\n").slice(-3).join("\n"); }
+      catch (e) {
+        // Error page: show only its message.
+        const d = new DOMParser().parseFromString(text, "text/html");
+        const err = d.querySelector(".error") || d.body;
+        msg = (err && err.textContent || text).trim();
+      }
       if (out) { out.hidden = false; out.textContent = msg || btn.dataset.done; }
       if (r.ok) setTimeout(() => location.reload(), 2500);
     } catch (e) {

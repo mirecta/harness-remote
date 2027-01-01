@@ -21,7 +21,8 @@
       {% if w.claude.version %}Claude Code {{ w.claude.version }}{% if w.newest %} · {{ w.newest|join(", ") }}{% endif %}
       {% elif w.claude.checked %}<span class="muted">{{ t("cc.bundled") }}</span>{% endif %}
       {% if w.claude.checked and not w.claude.auto_update %} · <span class="muted">{{ t("cc.auto_off") }}</span>{% endif %}
-      {% if w.online %}<button type="button" class="small claude-update" data-worker="{{ w.name }}" data-busy="{{ t("cc.updating") }}" data-done="{{ t("cc.done") }}">{{ t("cc.update") if w.claude.version or not w.claude.checked else t("cc.install") }}</button>{% endif %}
+      {% if w.online and not w.claude.checked %}<span class="muted">{{ t("cc.old_worker") }}</span>
+      {% elif w.online %}<button type="button" class="small claude-update" data-worker="{{ w.name }}" data-busy="{{ t("cc.updating") }}" data-done="{{ t("cc.done") }}">{{ t("cc.update") if w.claude.version or not w.claude.checked else t("cc.install") }}</button>{% endif %}
       <pre class="claude-update-log small" hidden></pre>
     </div>
     {% if w.online %}

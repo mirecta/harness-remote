@@ -86,6 +86,7 @@ const TABLE: &[(&str, &str, &str, &str)] = &[
     ("cc.install", "Install Claude Code", "Nainštalovať Claude Code", "Nainstalovat Claude Code"),
     ("cc.updating", "Updating…", "Aktualizujem…", "Aktualizuji…"),
     ("cc.done", "Done", "Hotovo", "Hotovo"),
+    ("cc.old_worker", "The worker here runs an older harnessr: Claude Code updates and the model list start after it restarts.", "Worker tu beží na staršom harnessr: aktualizácie Claude Code a zoznam modelov začnú fungovať po jeho reštarte.", "Worker tu běží na starším harnessr: aktualizace Claude Code a seznam modelů začnou fungovat po jeho restartu."),
     ("cc.bundled", "Claude Code bundled with the adapter (not installed)", "Claude Code z adaptéra (nenainštalované)", "Claude Code z adaptéru (nenainstalováno)"),
     ("cc.auto_off", "automatic updates off", "automatické aktualizácie vypnuté", "automatické aktualizace vypnuté"),
     ("acc.loading", "Loading Claude accounts…", "Načítavam Claude účty…", "Načítám Claude účty…"),
