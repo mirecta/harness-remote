@@ -254,6 +254,9 @@ impl Hub {
                         hub.session_event(&sid, ev).await;
                     }
                 }
+                "claude" => {
+                    let _ = self.store.worker_claude(&name, &msg["info"]).await;
+                }
                 "pong" => {
                     let _ = self.store.worker_seen(&name).await;
                 }

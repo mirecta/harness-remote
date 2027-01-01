@@ -42,6 +42,7 @@ struct FileConfig {
     worktrees: Option<String>,
     model: Option<String>,
     rdp_port: Option<u16>,
+    claude_update: Option<bool>,
     #[serde(default)]
     projects: HashMap<String, ProjectEntry>,
 }
@@ -73,6 +74,8 @@ struct Config {
     model: String,
     /// Local RDP port for remote desktop in the web UI: None = detect (3390, 3389), Some(0) = off.
     rdp_port: Option<u16>,
+    /// Keep the native Claude Code up to date (`claude update` every few hours).
+    claude_update: bool,
     projects: HashMap<String, Project>,
 }
 
@@ -84,6 +87,7 @@ const EXAMPLE: &str = r#"# ~/.config/harnessr/worker.toml
 # worktrees = "~/harnessr-worktrees"  # git worktrees for task branches
 # model = "default"                  # default model for new sessions (default, opus, sonnet, haiku, fable, …)
 # rdp_port = 3390                    # remote desktop in the web UI (default: detect 3390, then 3389; 0 = off)
+# claude_update = true               # run `claude update` every 6 hours (new models); false = leave Claude Code alone
 
 [projects]
 # slug = path of the checkout on this machine (cloned from the project's repo URL if missing)
@@ -251,6 +255,7 @@ fn load_config(path: &Path) -> Result<Config> {
         worktrees: expand(&f.worktrees.unwrap_or_else(|| "~/harnessr-worktrees".into())),
         model: f.model.filter(|m| !m.is_empty()).unwrap_or_else(|| "default".into()),
         rdp_port: f.rdp_port,
+        claude_update: f.claude_update.unwrap_or(true),
         projects: load_projects(path)?,
     })
 }
@@ -301,6 +306,7 @@ pub async fn run(args: WorkerArgs) -> Result<()> {
     let out_rx = Arc::new(tokio::sync::Mutex::new(out_rx));
     tokio::spawn(watch_projects(state.clone(), path.clone()));
     tokio::spawn(restart_when_updated(state.clone()));
+    tokio::spawn(claude_upkeep(state.clone()));
     tokio::spawn(serve_inbox(state.clone(), inbox_sock));
 
     let mut backoff = 2;
@@ -461,6 +467,100 @@ async fn restart_when_updated(st: Arc<State>) {
             std::process::exit(0);
         }
     }
+}
+
+/// Keeps Claude Code current, so new models show up without anyone logging in to the machine: the native
+/// install only updates itself while someone uses it interactively. Reports the version and models to the server.
+async fn claude_upkeep(st: Arc<State>) {
+    tokio::time::sleep(Duration::from_secs(20)).await;
+    loop {
+        if st.cfg.claude_update && installed_claude_any().is_some() {
+            match claude_update(false).await {
+                Ok(log) => eprintln!("claude update: {}", log.lines().last().unwrap_or("").trim()),
+                Err(e) => eprintln!("claude update failed: {e:#}"),
+            }
+        }
+        let info = claude_info(&st).await;
+        let _ = st.out.send(json!({"type": "claude", "info": info}).to_string());
+        tokio::time::sleep(Duration::from_secs(6 * 3600)).await;
+    }
+}
+
+/// Any `claude` on this machine, however old (the updater fixes "too old").
+fn installed_claude_any() -> Option<PathBuf> {
+    let mut dirs: Vec<PathBuf> = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default();
+    dirs.insert(0, home().join(".local/bin"));
+    dirs.push(home().join(".claude/local"));
+    dirs.into_iter().map(|d| d.join("claude")).find(|b| b.is_file())
+}
+
+/// `claude update`; with `install`, installs the native Claude Code when there is none. Running agents keep
+/// the version they started with (the updater adds a new version and moves the symlink).
+async fn claude_update(install: bool) -> Result<String> {
+    let mut cmd = match installed_claude_any() {
+        Some(bin) => {
+            let mut c = tokio::process::Command::new(bin);
+            c.arg("update");
+            c
+        }
+        None if install => {
+            let mut c = tokio::process::Command::new("bash");
+            c.args(["-c", "curl -fsSL https://claude.ai/install.sh | bash"]);
+            c
+        }
+        None => bail!("Claude Code is not installed"),
+    };
+    // Not from inside a Claude Code session's environment.
+    for (k, _) in std::env::vars_os() {
+        if k.to_string_lossy().starts_with("CLAUDECODE") || k == "CLAUDE_CODE_ENTRYPOINT" {
+            cmd.env_remove(k);
+        }
+    }
+    let run = cmd.stdin(std::process::Stdio::null()).kill_on_drop(true).output();
+    let out = tokio::time::timeout(Duration::from_secs(600), run).await.map_err(|_| anyhow!("update took over 10 minutes"))??;
+    let log = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    if !out.status.success() {
+        bail!("{}", log.trim());
+    }
+    Ok(log.trim().to_string())
+}
+
+/// Claude Code version on this machine and the models it offers (asked from the adapter, no prompt is sent).
+async fn claude_info(st: &State) -> Value {
+    let native = installed_claude().await;
+    let models = match probe_models(st, native.as_ref().map(|(b, _)| b.clone())).await {
+        Ok(m) => m,
+        Err(e) => {
+            eprintln!("could not list models: {e:#}");
+            Value::Null
+        }
+    };
+    let checked = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    json!({"version": native.map(|(_, v)| v), "models": models, "auto_update": st.cfg.claude_update, "checked": checked})
+}
+
+async fn probe_models(st: &State, claude: Option<PathBuf>) -> Result<Value> {
+    let cmd = st.cfg.acp.clone().unwrap_or_else(default_acp);
+    let claude = if st.cfg.acp.is_some() { None } else { claude };
+    let cwd = home().join(".cache/harnessr/probe");
+    std::fs::create_dir_all(&cwd)?;
+    let (tx, _rx) = mpsc::unbounded_channel::<Value>();
+    let acp = Acp::spawn(&cmd, claude.as_deref(), &cwd, tx).await?;
+    let res = tokio::time::timeout(Duration::from_secs(90), async {
+        acp.request(
+            "initialize",
+            json!({"protocolVersion": 1, "clientCapabilities": {"fs": {"readTextFile": false, "writeTextFile": false}, "terminal": false},
+                   "clientInfo": {"name": "harnessr", "version": env!("CARGO_PKG_VERSION")}}),
+        )
+        .await?;
+        let new = acp.request("session/new", json!({"cwd": cwd, "mcpServers": []})).await?;
+        let opt = new["configOptions"].as_array().and_then(|a| a.iter().find(|o| o["id"] == "model")).cloned().unwrap_or(Value::Null);
+        let list: Vec<Value> = opt["options"].as_array().map(|o| o.iter().map(|x| json!({"id": x["value"], "name": x["name"], "description": x["description"]})).collect()).unwrap_or_default();
+        anyhow::Ok(Value::Array(list))
+    })
+    .await;
+    acp.kill().await;
+    res.map_err(|_| anyhow!("adapter did not answer in 90 s"))?
 }
 
 fn username() -> String {
@@ -767,6 +867,12 @@ async fn handle(st: &Arc<State>, method: &str, p: &Value) -> Result<Value> {
         "project.add" => project_add(p).await,
         "claude.accounts" => crate::accounts::list(st.sessions.lock().unwrap().len()),
         "claude.switch" => crate::accounts::switch(p["id"].as_str().unwrap_or("")).map(|_| json!({})),
+        "claude.update" => {
+            let log = claude_update(true).await?;
+            let info = claude_info(st).await;
+            let _ = st.out.send(json!({"type": "claude", "info": info}).to_string());
+            Ok(json!({"log": log, "info": info}))
+        }
         "claude.forget" => crate::accounts::forget(p["id"].as_str().unwrap_or("")).map(|_| json!({})),
         "tunnel.open" => {
             let id = p["id"].as_str().filter(|s| s.len() >= 16 && s.chars().all(|c| c.is_ascii_alphanumeric())).ok_or_else(|| anyhow!("bad tunnel id"))?;

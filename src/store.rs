@@ -1334,6 +1334,11 @@ impl Store {
         Ok(())
     }
 
+    pub async fn worker_claude(&self, name: &str, info: &Value) -> Result<()> {
+        sqlx::query("UPDATE workers SET claude = ? WHERE name = ?").bind(info.to_string()).bind(name).execute(&self.pool).await?;
+        Ok(())
+    }
+
     pub async fn worker_seen(&self, name: &str) -> Result<()> {
         sqlx::query("UPDATE workers SET last_seen = ? WHERE name = ?").bind(now()).bind(name).execute(&self.pool).await?;
         Ok(())

@@ -654,3 +654,60 @@ document.querySelectorAll(".claude-acc[data-worker]").forEach((box) => {
     if (!t2) t2 = setTimeout(() => { t2 = null; const els = [...pending]; pending = new Set(); els.forEach((e) => e.isConnected && scan(e)); }, 250);
   }).observe(document.body, { childList: true, subtree: true, characterData: true });
 })();
+
+// Start-agent form: the models the chosen machine's Claude Code offers (reported by its worker).
+document.querySelectorAll("select[data-models]").forEach((sel) => {
+  let per = {};
+  try { per = JSON.parse(sel.dataset.models || "{}"); } catch (e) { return; }
+  const form = sel.closest("form");
+  const wsel = form && form.querySelector('select[name="worker"]');
+  const fallback = [...sel.options].map((o) => [o.value, o.textContent]);
+  const aliases = new Set(["opus", "fable", "sonnet", "haiku"]);
+  const fill = () => {
+    const list = wsel && per[wsel.value];
+    const keep = sel.value;
+    sel.textContent = "";
+    const add = (v, label, title) => {
+      const o = document.createElement("option");
+      o.value = v; o.textContent = label;
+      if (title) o.title = title;
+      sel.append(o);
+    };
+    if (!list) {
+      fallback.forEach(([v, l]) => add(v, l));
+    } else {
+      const def = list.find((m) => m.id === "default");
+      add("", sel.dataset.default + (def && def.description ? " · " + def.description : ""));
+      const have = new Set();
+      list.filter((m) => m.id !== "default").forEach((m) => { have.add(m.id); add(m.id, m.name, m.description); });
+      // Older versions the machine does not list but still runs.
+      fallback.forEach(([v, l]) => { if (v && !aliases.has(v) && !have.has(v) && !list.some((m) => m.name === l)) add(v, l); });
+    }
+    if ([...sel.options].some((o) => o.value === keep)) sel.value = keep;
+  };
+  if (wsel) wsel.addEventListener("change", fill);
+  fill();
+});
+
+// Machines page: update Claude Code on a worker.
+document.querySelectorAll("button.claude-update[data-worker]").forEach((btn) => {
+  btn.addEventListener("click", async () => {
+    const out = btn.parentElement.querySelector(".claude-update-log");
+    const label = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = btn.dataset.busy;
+    try {
+      const r = await fetch("/desktops/" + encodeURIComponent(btn.dataset.worker) + "/claude-update", { method: "POST" });
+      const text = await r.text();
+      let msg = text;
+      try { const j = JSON.parse(text); msg = (j.log || "").trim().split("\n").slice(-3).join("\n"); } catch (e) {}
+      if (out) { out.hidden = false; out.textContent = msg || btn.dataset.done; }
+      if (r.ok) setTimeout(() => location.reload(), 2500);
+    } catch (e) {
+      if (out) { out.hidden = false; out.textContent = String(e); }
+    } finally {
+      btn.disabled = false;
+      btn.textContent = label;
+    }
+  });
+});

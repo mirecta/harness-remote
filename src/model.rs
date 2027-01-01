@@ -219,6 +219,8 @@ pub struct WorkerRow {
     pub projects: String,
     pub online: bool,
     pub last_seen: Option<String>,
+    /// JSON from the worker: Claude Code version and models.
+    pub claude: String,
 }
 
 #[derive(Debug, Clone, Serialize, sqlx::FromRow)]

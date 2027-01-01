@@ -72,8 +72,17 @@ pub async fn start_project_session(State(app): State<App>, Path(slug): Path<Stri
 
 /// Data for the "start agent session" form on task/board pages.
 pub async fn start_form_ctx(app: &App, slug: &str, task: Option<&crate::model::Task>) -> anyhow::Result<Value> {
-    let workers: Vec<String> = app.store.workers_for_project(slug).await?.into_iter().map(|w| w.name).collect();
-    Ok(json!({"workers": workers, "prompt": default_prompt(task, slug)}))
+    let rows = app.store.workers_for_project(slug).await?;
+    // Models each machine's Claude Code offers (reported by the worker), for the model picker.
+    let models: serde_json::Map<String, Value> = rows
+        .iter()
+        .filter_map(|w| {
+            let info: Value = serde_json::from_str(&w.claude).ok()?;
+            info["models"].as_array().filter(|a| !a.is_empty()).map(|a| (w.name.clone(), Value::Array(a.clone())))
+        })
+        .collect();
+    let workers: Vec<String> = rows.into_iter().map(|w| w.name).collect();
+    Ok(json!({"workers": workers, "models": models, "prompt": default_prompt(task, slug)}))
 }
 
 // --------------------------------------------------------------- workspace

@@ -65,6 +65,28 @@ pub async fn claude_account_action(State(app): State<App>, Path(worker): Path<St
     Ok(axum::Json(v).into_response())
 }
 
+/// Runs `claude update` on a worker (installs Claude Code if missing); the worker reports the new version.
+pub async fn claude_update(State(app): State<App>, Path(worker): Path<String>) -> R {
+    let v = app.hub.request(&worker, "claude.update", serde_json::json!({}), std::time::Duration::from_secs(660)).await?;
+    Ok(axum::Json(v).into_response())
+}
+
+/// Newest model of each family ("Opus 5.6", "Sonnet 5.6", …) from the names Claude Code lists.
+fn newest_models(models: &serde_json::Value) -> Vec<String> {
+    let mut best: Vec<(String, Vec<u64>, String)> = Vec::new();
+    for m in models.as_array().into_iter().flatten() {
+        let name = m["name"].as_str().unwrap_or("");
+        let Some((family, ver)) = name.rsplit_once(' ') else { continue };
+        let Some(v) = ver.split('.').map(|x| x.parse().ok()).collect::<Option<Vec<u64>>>() else { continue };
+        match best.iter_mut().find(|b| b.0 == family) {
+            Some(b) if b.1 < v => *b = (family.into(), v, name.into()),
+            Some(_) => {}
+            None => best.push((family.into(), v, name.into())),
+        }
+    }
+    best.into_iter().map(|b| b.2).collect()
+}
+
 // ------------------------------------------------------------- pages
 
 pub async fn desktops_page(State(app): State<App>, headers: HeaderMap) -> R {
@@ -73,6 +95,8 @@ pub async fn desktops_page(State(app): State<App>, headers: HeaderMap) -> R {
         for w in list {
             let name = w["name"].as_str().unwrap_or("").to_string();
             w["rdp"] = serde_json::json!(app.hub.worker_rdp(&name));
+            w["claude"] = serde_json::from_str(w["claude"].as_str().unwrap_or("{}")).unwrap_or_default();
+            w["newest"] = serde_json::json!(newest_models(&w["claude"]["models"]));
         }
     }
     let totp_on = app.store.totp_enabled().await?;

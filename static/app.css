@@ -809,3 +809,6 @@ dialog.give form { padding: 1rem; margin: 0; } dialog.give p { margin: 0; }
 a.att-ref { display: inline-block; padding: 0 .4rem; border: 1px solid var(--line); border-radius: 6px; background: var(--bg-hover); font-size: .92em; white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; }
 a.att-ref:hover { border-color: var(--accent); }
 .project-delete { margin-top: .9rem; padding-top: .8rem; border-top: 1px solid var(--line); }
+.claude-ver { margin: .4rem 0; display: flex; flex-wrap: wrap; gap: .4rem; align-items: center; }
+.claude-ver button { padding: .15rem .55rem; }
+.claude-update-log { flex-basis: 100%; white-space: pre-wrap; margin: .2rem 0 0; max-height: 8em; overflow: auto; }
