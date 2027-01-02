@@ -1,5 +1,6 @@
 //! All persistence and business rules. MCP, web and CLI only call into this.
 
+use std::collections::HashMap;
 use std::str::FromStr;
 
 use anyhow::{anyhow, bail, Context, Result};
@@ -29,9 +30,20 @@ pub fn now() -> String {
     Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string()
 }
 
-fn totp(secret_b32: &str) -> Result<totp_rs::TOTP> {
+fn totp(secret_b32: &str, label: &str) -> Result<totp_rs::TOTP> {
     let bytes = totp_rs::Secret::Encoded(secret_b32.to_string()).to_bytes().map_err(|e| anyhow!("bad TOTP secret: {e:?}"))?;
-    totp_rs::TOTP::new(totp_rs::Algorithm::SHA1, 6, 1, 30, bytes, Some("harnessr".into()), "remote desktop".into()).map_err(|e| anyhow!("{e}"))
+    totp_rs::TOTP::new(totp_rs::Algorithm::SHA1, 6, 1, 30, bytes, Some("harnessr".into()), label.into()).map_err(|e| anyhow!("{e}"))
+}
+
+/// The 30 s window `code` belongs to: the previous, current or next one, but never one up to `last` (already used).
+fn totp_match(secret: &str, code: &str, last: u64) -> Result<Option<u64>> {
+    let code: String = code.chars().filter(|c| c.is_ascii_digit()).collect();
+    if code.len() != 6 {
+        return Ok(None);
+    }
+    let t = totp(secret, "")?;
+    let step = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs() / 30;
+    Ok([step - 1, step, step + 1].into_iter().find(|&s| s > last && t.generate(s * 30) == code))
 }
 
 fn in_minutes(m: i64) -> String {
@@ -1760,14 +1772,19 @@ impl Store {
     }
 
     /// Logs in the owner (`viewer` None) or a read-only user.
-    pub async fn create_session(&self, viewer: Option<i64>) -> Result<String> {
+    /// `mfa`: logged in with a second factor.
+    pub async fn create_session(&self, viewer: Option<i64>, mfa: bool) -> Result<String> {
         let token = random_token();
-        sqlx::query("INSERT INTO web_sessions (token_hash, expires_at, viewer_id) VALUES (?, ?, ?)")
+        sqlx::query("INSERT INTO web_sessions (token_hash, expires_at, viewer_id, mfa_login) VALUES (?, ?, ?, ?)")
             .bind(sha256_hex(&token))
             .bind(in_minutes(60 * 24 * 30))
             .bind(viewer)
+            .bind(mfa)
             .execute(&self.pool)
             .await?;
+        if let Some(id) = viewer {
+            sqlx::query("UPDATE viewers SET last_login = ? WHERE id = ?").bind(now()).bind(id).execute(&self.pool).await?;
+        }
         sqlx::query("DELETE FROM web_sessions WHERE expires_at < ?").bind(now()).execute(&self.pool).await?;
         Ok(token)
     }
@@ -1782,37 +1799,62 @@ impl Store {
         Ok(n > 0)
     }
 
-    // ---------------------------------------------------- read-only users
+    // ---------------------------------------------------- users and groups
 
     pub async fn viewers(&self) -> Result<Vec<Viewer>> {
-        let rows: Vec<(i64, String)> = sqlx::query_as("SELECT id, name FROM viewers ORDER BY name").fetch_all(&self.pool).await?;
+        let ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM viewers ORDER BY name").fetch_all(&self.pool).await?;
         let mut out = Vec::new();
-        for (id, name) in rows {
-            out.push(self.viewer_with_perms(id, name).await?);
+        for id in ids {
+            out.push(self.viewer(id).await?);
         }
         Ok(out)
     }
 
-    async fn viewer_with_perms(&self, id: i64, name: String) -> Result<Viewer> {
-        let rows: Vec<(i64, String)> = sqlx::query_as("SELECT project_id, perms FROM viewer_projects WHERE viewer_id = ?").bind(id).fetch_all(&self.pool).await?;
-        let projects = rows.iter().map(|r| r.0).collect();
-        let perms = rows
-            .into_iter()
-            .map(|(p, perms)| (p, perms.split(',').map(str::trim).filter(|x| !x.is_empty()).map(String::from).collect()))
-            .collect();
-        Ok(Viewer { id, name, projects, perms })
+    fn parse_perms(rows: Vec<(i64, String)>) -> HashMap<i64, Vec<String>> {
+        rows.into_iter().map(|(p, perms)| (p, perms.split(',').map(str::trim).filter(|x| !x.is_empty()).map(String::from).collect())).collect()
+    }
+
+    /// A user with their own permissions, their groups and what both give together.
+    pub async fn viewer(&self, id: i64) -> Result<Viewer> {
+        let (name, totp, last_login): (String, bool, Option<String>) =
+            sqlx::query_as("SELECT name, totp_secret <> '', last_login FROM viewers WHERE id = ?").bind(id).fetch_one(&self.pool).await?;
+        let own = Self::parse_perms(sqlx::query_as("SELECT project_id, perms FROM viewer_projects WHERE viewer_id = ?").bind(id).fetch_all(&self.pool).await?);
+        let groups: Vec<i64> = sqlx::query_scalar("SELECT group_id FROM group_members WHERE viewer_id = ?").bind(id).fetch_all(&self.pool).await?;
+        let from_groups: Vec<(i64, String)> = sqlx::query_as(
+            "SELECT gp.project_id, gp.perms FROM group_projects gp JOIN group_members m ON m.group_id = gp.group_id WHERE m.viewer_id = ?",
+        )
+        .bind(id)
+        .fetch_all(&self.pool)
+        .await?;
+        let mut perms = own.clone();
+        for (p, list) in from_groups.into_iter().map(|(p, s)| (p, s.split(',').map(str::trim).filter(|x| !x.is_empty()).map(String::from).collect::<Vec<_>>())) {
+            let e = perms.entry(p).or_default();
+            for x in list {
+                if !e.contains(&x) {
+                    e.push(x);
+                }
+            }
+        }
+        let mut projects: Vec<i64> = perms.keys().copied().collect();
+        projects.sort();
+        Ok(Viewer { id, name, projects, perms, own, groups, totp, last_login })
+    }
+
+    pub async fn viewer_id(&self, name: &str) -> Result<i64> {
+        Ok(sqlx::query_scalar("SELECT id FROM viewers WHERE name = ?").bind(name).fetch_one(&self.pool).await?)
     }
 
     /// The user of this browser session, with the projects and permissions they have right now.
     pub async fn session_viewer(&self, token: &str) -> Result<Option<Viewer>> {
-        let row: Option<(i64, String)> =
-            sqlx::query_as("SELECT v.id, v.name FROM web_sessions s JOIN viewers v ON v.id = s.viewer_id WHERE s.token_hash = ? AND s.expires_at > ?")
-                .bind(sha256_hex(token))
-                .bind(now())
-                .fetch_optional(&self.pool)
-                .await?;
-        let Some((id, name)) = row else { return Ok(None) };
-        Ok(Some(self.viewer_with_perms(id, name).await?))
+        let id: Option<i64> = sqlx::query_scalar("SELECT viewer_id FROM web_sessions WHERE token_hash = ? AND expires_at > ? AND viewer_id IS NOT NULL")
+            .bind(sha256_hex(token))
+            .bind(now())
+            .fetch_optional(&self.pool)
+            .await?;
+        match id {
+            Some(id) => Ok(Some(self.viewer(id).await?)),
+            None => Ok(None),
+        }
     }
 
     pub async fn check_viewer(&self, name: &str, password: &str) -> Result<Option<i64>> {
@@ -1825,41 +1867,45 @@ impl Store {
         Ok(password_matches(password, &hash)?.then_some(id))
     }
 
-    /// `projects`: (project id, permissions) — read is implied.
-    pub async fn create_viewer(&self, name: &str, password: &str, projects: &[(i64, Vec<String>)]) -> Result<i64> {
+    fn check_name(name: &str) -> Result<&str> {
         let name = name.trim();
         if name.is_empty() {
             bail!("name is empty");
         }
-        // Their actions are signed "human:<name>".
+        // A user's actions are signed "human:<name>".
         if name.contains(|c: char| c == ':' || c.is_control()) {
             bail!("name must not contain ':'");
         }
+        Ok(name)
+    }
+
+    fn taken(e: sqlx::Error) -> anyhow::Error {
+        match &e {
+            sqlx::Error::Database(d) if d.is_unique_violation() => anyhow!(crate::i18n::t("view.name_taken")),
+            _ => e.into(),
+        }
+    }
+
+    /// `projects`: (project id, permissions) — read is implied.
+    pub async fn create_viewer(&self, name: &str, password: &str, projects: &[(i64, Vec<String>)], groups: &[i64]) -> Result<i64> {
+        let name = Self::check_name(name)?;
         let hash = hash_password(password)?;
         let mut tx = self.pool.begin().await?;
-        let id = sqlx::query("INSERT INTO viewers (name, password_hash) VALUES (?, ?)")
-            .bind(name)
-            .bind(hash)
-            .execute(&mut *tx)
-            .await
-            .map_err(|e| match &e {
-                sqlx::Error::Database(d) if d.is_unique_violation() => anyhow!(crate::i18n::t("view.name_taken")),
-                _ => e.into(),
-            })?
-            .last_insert_rowid();
-        Self::set_viewer_projects(&mut tx, id, projects).await?;
+        let id = sqlx::query("INSERT INTO viewers (name, password_hash) VALUES (?, ?)").bind(name).bind(hash).execute(&mut *tx).await.map_err(Self::taken)?.last_insert_rowid();
+        Self::set_perms(&mut tx, "viewer_projects", "viewer_id", id, projects).await?;
+        Self::set_user_groups(&mut tx, id, groups).await?;
         tx.commit().await?;
         Ok(id)
     }
 
-    async fn set_viewer_projects(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>, id: i64, projects: &[(i64, Vec<String>)]) -> Result<()> {
-        sqlx::query("DELETE FROM viewer_projects WHERE viewer_id = ?").bind(id).execute(&mut **tx).await?;
+    async fn set_perms(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>, table: &str, col: &str, id: i64, projects: &[(i64, Vec<String>)]) -> Result<()> {
+        sqlx::query(&format!("DELETE FROM {table} WHERE {col} = ?")).bind(id).execute(&mut **tx).await?;
         for (p, perms) in projects {
             let mut perms: Vec<&str> = perms.iter().map(String::as_str).collect();
             if !perms.contains(&"read") {
                 perms.insert(0, "read");
             }
-            sqlx::query("INSERT OR IGNORE INTO viewer_projects (viewer_id, project_id, perms) VALUES (?, ?, ?)")
+            sqlx::query(&format!("INSERT OR IGNORE INTO {table} ({col}, project_id, perms) VALUES (?, ?, ?)"))
                 .bind(id)
                 .bind(p)
                 .bind(perms.join(","))
@@ -1869,27 +1915,105 @@ impl Store {
         Ok(())
     }
 
-    pub async fn update_viewer(&self, id: i64, password: &str, projects: &[(i64, Vec<String>)]) -> Result<()> {
+    async fn set_user_groups(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>, id: i64, groups: &[i64]) -> Result<()> {
+        sqlx::query("DELETE FROM group_members WHERE viewer_id = ?").bind(id).execute(&mut **tx).await?;
+        for g in groups {
+            sqlx::query("INSERT OR IGNORE INTO group_members (group_id, viewer_id) SELECT id, ? FROM user_groups WHERE id = ?").bind(id).bind(g).execute(&mut **tx).await?;
+        }
+        Ok(())
+    }
+
+    pub async fn update_viewer(&self, id: i64, password: &str, projects: &[(i64, Vec<String>)], groups: &[i64]) -> Result<()> {
         let hash = if password.is_empty() { None } else { Some(hash_password(password)?) };
         let mut tx = self.pool.begin().await?;
         if let Some(hash) = hash {
             sqlx::query("UPDATE viewers SET password_hash = ? WHERE id = ?").bind(hash).bind(id).execute(&mut *tx).await?;
             sqlx::query("DELETE FROM web_sessions WHERE viewer_id = ?").bind(id).execute(&mut *tx).await?;
         }
-        Self::set_viewer_projects(&mut tx, id, projects).await?;
+        Self::set_perms(&mut tx, "viewer_projects", "viewer_id", id, projects).await?;
+        Self::set_user_groups(&mut tx, id, groups).await?;
         tx.commit().await?;
         Ok(())
     }
 
-    /// Their sessions go with them (foreign key).
+    /// A user changes their own password (the current one must match); their other sessions end.
+    pub async fn change_viewer_password(&self, id: i64, current: &str, new: &str, keep_token: &str) -> Result<bool> {
+        let hash: String = sqlx::query_scalar("SELECT password_hash FROM viewers WHERE id = ?").bind(id).fetch_one(&self.pool).await?;
+        if !password_matches(current, &hash)? {
+            return Ok(false);
+        }
+        sqlx::query("UPDATE viewers SET password_hash = ? WHERE id = ?").bind(hash_password(new)?).bind(id).execute(&self.pool).await?;
+        sqlx::query("DELETE FROM web_sessions WHERE viewer_id = ? AND token_hash <> ?").bind(id).bind(sha256_hex(keep_token)).execute(&self.pool).await?;
+        Ok(true)
+    }
+
+    /// Their sessions and group memberships go with them (foreign keys).
     pub async fn delete_viewer(&self, id: i64) -> Result<()> {
         sqlx::query("DELETE FROM viewers WHERE id = ?").bind(id).execute(&self.pool).await?;
         Ok(())
     }
 
-    // ---------------------------------------------------- second factor (TOTP)
+    pub async fn groups(&self) -> Result<Vec<Group>> {
+        let rows: Vec<(i64, String)> = sqlx::query_as("SELECT id, name FROM user_groups ORDER BY name").fetch_all(&self.pool).await?;
+        let mut out = Vec::new();
+        for (id, name) in rows {
+            let perms = Self::parse_perms(sqlx::query_as("SELECT project_id, perms FROM group_projects WHERE group_id = ?").bind(id).fetch_all(&self.pool).await?);
+            let members: Vec<i64> = sqlx::query_scalar("SELECT viewer_id FROM group_members WHERE group_id = ?").bind(id).fetch_all(&self.pool).await?;
+            out.push(Group { id, name, perms, members });
+        }
+        Ok(out)
+    }
 
-    /// Whether this browser session passed the second factor recently.
+    pub async fn save_group(&self, id: Option<i64>, name: &str, projects: &[(i64, Vec<String>)], members: &[i64]) -> Result<i64> {
+        let name = Self::check_name(name)?;
+        let mut tx = self.pool.begin().await?;
+        let id = match id {
+            Some(id) => {
+                sqlx::query("UPDATE user_groups SET name = ? WHERE id = ?").bind(name).bind(id).execute(&mut *tx).await.map_err(Self::taken)?;
+                id
+            }
+            None => sqlx::query("INSERT INTO user_groups (name) VALUES (?)").bind(name).execute(&mut *tx).await.map_err(Self::taken)?.last_insert_rowid(),
+        };
+        Self::set_perms(&mut tx, "group_projects", "group_id", id, projects).await?;
+        sqlx::query("DELETE FROM group_members WHERE group_id = ?").bind(id).execute(&mut *tx).await?;
+        for v in members {
+            sqlx::query("INSERT OR IGNORE INTO group_members (group_id, viewer_id) SELECT ?, id FROM viewers WHERE id = ?").bind(id).bind(v).execute(&mut *tx).await?;
+        }
+        tx.commit().await?;
+        Ok(id)
+    }
+
+    pub async fn delete_group(&self, id: i64) -> Result<()> {
+        sqlx::query("DELETE FROM user_groups WHERE id = ?").bind(id).execute(&self.pool).await?;
+        Ok(())
+    }
+
+    // ---------------------------------------------------- second factor (TOTP)
+    //
+    // An account is the owner (`None`) or a user (`Some(id)`). The owner's secret lives in settings, a user's in
+    // their row.
+
+    /// Whether everyone must log in with a second factor.
+    pub async fn mfa_required(&self) -> Result<bool> {
+        Ok(self.setting("mfa_required").await?.as_deref() == Some("1"))
+    }
+
+    pub async fn set_mfa_required(&self, on: bool) -> Result<()> {
+        self.set_setting("mfa_required", if on { "1" } else { "" }).await
+    }
+
+    /// Whether this session was opened with a second factor.
+    pub async fn session_mfa_login(&self, token: &str) -> Result<bool> {
+        let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM web_sessions WHERE token_hash = ? AND mfa_login = 1").bind(sha256_hex(token)).fetch_one(&self.pool).await?;
+        Ok(n > 0)
+    }
+
+    pub async fn set_session_mfa_login(&self, token: &str) -> Result<()> {
+        sqlx::query("UPDATE web_sessions SET mfa_login = 1 WHERE token_hash = ?").bind(sha256_hex(token)).execute(&self.pool).await?;
+        Ok(())
+    }
+
+    /// Whether this browser session passed the second factor recently (remote desktops, the owner only).
     pub async fn session_mfa_ok(&self, token: &str) -> Result<bool> {
         let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM web_sessions WHERE token_hash = ? AND expires_at > ?2 AND mfa_until > ?2 AND viewer_id IS NULL")
             .bind(sha256_hex(token))
@@ -1904,41 +2028,107 @@ impl Store {
         Ok(())
     }
 
+    /// The owner has a second factor.
     pub async fn totp_enabled(&self) -> Result<bool> {
-        Ok(self.setting("totp_secret").await?.is_some_and(|s| !s.is_empty()))
+        self.account_totp(None).await
     }
 
-    /// Starts enabling TOTP: a new secret waiting for its first code. Returns (secret base32, otpauth URL, QR PNG base64).
-    pub async fn totp_begin(&self) -> Result<(String, String, String)> {
+    pub async fn account_totp(&self, account: Option<i64>) -> Result<bool> {
+        Ok(!self.account_secret(account).await?.is_empty())
+    }
+
+    async fn account_secret(&self, account: Option<i64>) -> Result<String> {
+        Ok(match account {
+            None => self.setting("totp_secret").await?.unwrap_or_default(),
+            Some(id) => sqlx::query_scalar("SELECT totp_secret FROM viewers WHERE id = ?").bind(id).fetch_optional(&self.pool).await?.unwrap_or_default(),
+        })
+    }
+
+    async fn account_last_step(&self, account: Option<i64>) -> Result<u64> {
+        Ok(match account {
+            None => self.setting("totp_last_step").await?.and_then(|s| s.parse().ok()).unwrap_or(0),
+            Some(id) => sqlx::query_scalar::<_, i64>("SELECT totp_last FROM viewers WHERE id = ?").bind(id).fetch_optional(&self.pool).await?.unwrap_or(0) as u64,
+        })
+    }
+
+    async fn set_account_totp(&self, account: Option<i64>, secret: &str, step: u64) -> Result<()> {
+        match account {
+            None => {
+                self.set_setting("totp_secret", secret).await?;
+                self.set_setting("totp_last_step", &step.to_string()).await?;
+            }
+            Some(id) => {
+                sqlx::query("UPDATE viewers SET totp_secret = ?, totp_last = ? WHERE id = ?").bind(secret).bind(step as i64).bind(id).execute(&self.pool).await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// A new secret for setting up an authenticator app: (secret base32, otpauth URL, QR PNG base64).
+    pub fn totp_new(label: &str) -> Result<(String, String, String)> {
         let secret = totp_rs::Secret::generate_secret().to_encoded().to_string();
-        self.set_setting("totp_pending", &secret).await?;
-        let t = totp(&secret)?;
-        Ok((secret, t.get_url(), t.get_qr_base64().map_err(|e| anyhow!("{e}"))?))
+        Self::totp_show(&secret, label)
+    }
+
+    pub fn totp_show(secret: &str, label: &str) -> Result<(String, String, String)> {
+        let t = totp(secret, label)?;
+        Ok((secret.to_string(), t.get_url(), t.get_qr_base64().map_err(|e| anyhow!("{e}"))?))
+    }
+
+    /// Starts enabling the owner's TOTP (Settings): a new secret waiting for its first code.
+    pub async fn totp_begin(&self) -> Result<(String, String, String)> {
+        let s = Self::totp_new("owner")?;
+        self.set_setting("totp_pending", &s.0).await?;
+        Ok(s)
     }
 
     pub async fn totp_pending(&self) -> Result<Option<(String, String, String)>> {
         let Some(secret) = self.setting("totp_pending").await?.filter(|s| !s.is_empty()) else { return Ok(None) };
-        let t = totp(&secret)?;
-        Ok(Some((secret, t.get_url(), t.get_qr_base64().map_err(|e| anyhow!("{e}"))?)))
+        Ok(Some(Self::totp_show(&secret, "owner")?))
     }
 
-    /// Finishes enabling TOTP when `code` matches the pending secret.
+    /// Finishes enabling the owner's TOTP when `code` matches the pending secret.
     pub async fn totp_confirm(&self, code: &str) -> Result<bool> {
         let Some(secret) = self.setting("totp_pending").await?.filter(|s| !s.is_empty()) else { return Ok(false) };
-        if !self.totp_check(&secret, code).await? {
+        if !self.account_totp_setup(None, &secret, code).await? {
             return Ok(false);
         }
-        self.set_setting("totp_secret", &secret).await?;
         self.set_setting("totp_pending", "").await?;
         Ok(true)
     }
 
-    /// Verifies a code against the active secret (each code works only once).
-    pub async fn totp_verify(&self, code: &str) -> Result<bool> {
-        let Some(secret) = self.setting("totp_secret").await?.filter(|s| !s.is_empty()) else { return Ok(false) };
-        self.totp_check(&secret, code).await
+    /// Sets an account's secret when `code` from the new authenticator matches it.
+    pub async fn account_totp_setup(&self, account: Option<i64>, secret: &str, code: &str) -> Result<bool> {
+        match totp_match(secret, code, 0)? {
+            Some(step) => {
+                self.set_account_totp(account, secret, step).await?;
+                Ok(true)
+            }
+            None => Ok(false),
+        }
     }
 
+    /// Verifies the owner's code.
+    pub async fn totp_verify(&self, code: &str) -> Result<bool> {
+        self.account_totp_verify(None, code).await
+    }
+
+    /// Verifies a code against the account's secret (each code works only once).
+    pub async fn account_totp_verify(&self, account: Option<i64>, code: &str) -> Result<bool> {
+        let secret = self.account_secret(account).await?;
+        if secret.is_empty() {
+            return Ok(false);
+        }
+        match totp_match(&secret, code, self.account_last_step(account).await?)? {
+            Some(step) => {
+                self.set_account_totp(account, &secret, step).await?;
+                Ok(true)
+            }
+            None => Ok(false),
+        }
+    }
+
+    /// Turns off the owner's second factor (remote desktops lock until it is set up again).
     pub async fn totp_disable(&self) -> Result<()> {
         self.set_setting("totp_secret", "").await?;
         self.set_setting("totp_pending", "").await?;
@@ -1946,25 +2136,11 @@ impl Store {
         Ok(())
     }
 
-    async fn totp_check(&self, secret: &str, code: &str) -> Result<bool> {
-        let code: String = code.chars().filter(|c| c.is_ascii_digit()).collect();
-        if code.len() != 6 {
-            return Ok(false);
-        }
-        let t = totp(secret)?;
-        let now_s = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs();
-        let step = now_s / 30;
-        let last: u64 = self.setting("totp_last_step").await?.and_then(|s| s.parse().ok()).unwrap_or(0);
-        // Accept the previous, current and next 30 s window, but never a window that was already used.
-        for s in [step - 1, step, step + 1] {
-            if s > last && t.generate(s * 30) == code {
-                self.set_setting("totp_last_step", &s.to_string()).await?;
-                return Ok(true);
-            }
-        }
-        Ok(false)
+    /// Removes a user's second factor (lost phone); with two-factor required they set up a new one at the next login.
+    pub async fn viewer_totp_reset(&self, id: i64) -> Result<()> {
+        sqlx::query("UPDATE viewers SET totp_secret = '', totp_last = 0 WHERE id = ?").bind(id).execute(&self.pool).await?;
+        Ok(())
     }
-
     pub async fn delete_session(&self, token: &str) -> Result<()> {
         sqlx::query("DELETE FROM web_sessions WHERE token_hash = ?").bind(sha256_hex(token)).execute(&self.pool).await?;
         Ok(())

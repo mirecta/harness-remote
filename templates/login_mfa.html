@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="{{ lang() }}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{ t("mfa.title") }} · harnessr</title>
+<script>try{var t=localStorage.getItem("theme");if(t)document.documentElement.dataset.theme=t}catch(e){}</script>
+<link rel="stylesheet" href="/static/app.css?v={{ asset_v }}"></head>
+<body class="login-page">
+<div class="login-card{% if setup %} wide{% endif %}">
+  <div class="logo"><span class="mark"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="3" fill="currentColor"/><ellipse cx="12" cy="12" rx="10" ry="4.2" transform="rotate(-30 12 12)"/></svg></span>harnessr</div>
+  <h2>🔐 {{ t("mfa.title") }}</h2>
+  {% if setup %}
+    <p class="small">{{ t("login.mfa_setup") }}</p>
+    <div class="qr-center"><img src="data:image/png;base64,{{ qr }}" alt="QR" width="200" height="200" class="qr"></div>
+    <p class="small muted">{{ t("set.totp_manual") }}<br><code class="secret">{{ secret }}</code></p>
+  {% else %}
+    <p class="small muted">{{ t("login.mfa_hint") }}</p>
+  {% endif %}
+  <form method="post" action="/login/2fa" class="stack">
+    <input name="code" class="otp" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]{6,7}" maxlength="7" placeholder="123 456" required autofocus>
+    {% if error %}<p class="error small">{{ error }}</p>{% endif %}
+    <button class="primary" style="justify-content:center">{{ t("mfa.verify") }}</button>
+  </form>
+  <div class="foot"><a href="/login" class="small">← {{ t("login.title") }}</a>
+    <span class="langs">{% for code, label in langs %}<a href="/lang/{{ code }}" class="{% if code == lang() %}on{% endif %}">{{ label }}</a>{% endfor %}</span>
+  </div>
+</div>
+<script src="/static/app.js?v={{ asset_v }}"></script>
+</body></html>

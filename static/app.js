@@ -784,3 +784,9 @@ document.querySelectorAll(".perm-row").forEach((row) => {
   proj.addEventListener("change", sync);
   sync();
 });
+
+// Users page: "Edit" opens the form row under a user or group.
+document.querySelectorAll("[data-toggle-row]").forEach((b) => b.addEventListener("click", () => {
+  const row = document.getElementById(b.dataset.toggleRow);
+  if (row) row.hidden = !row.hidden;
+}));

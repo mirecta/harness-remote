@@ -1,0 +1,134 @@
+{% extends "base.html" %}
+{% block title %}{{ t("view.title") }} · harnessr{% endblock %}
+{% block main_class %}settings users-page{% endblock %}
+{% block content %}
+{% macro project_perms(m) %}<div class="small muted">{{ t("view.projects") }}</div>
+<div class="perm-table">
+{% for p in projects %}{% set k = p.id|string %}{% set have = m[k] if m and k in m else none %}
+<div class="perm-row{% if have is none %} off{% endif %}">
+  <label class="check perm-proj"><input type="checkbox" name="project" value="{{ p.id }}" {% if have is not none %}checked{% endif %}> <strong>{{ p.name }}</strong></label>
+  <select class="perm-role" aria-label="{{ t("role.title") }}"><option value="">{{ t("role.custom") }}</option>{% for r in roles %}<option value="{{ r[0] }}" data-perms="{{ r[1]|join(",") }}">{{ t("role." ~ r[0]) }}</option>{% endfor %}</select>
+  <div class="perm-list">{% for x in perms %}<label class="check small{% if x == "agents" %} perm-danger{% endif %}" title="{{ t("perm." ~ x ~ "_hint") }}"><input type="checkbox" name="perm_{{ p.id }}" value="{{ x }}" {% if have and x in have %}checked{% endif %}> {{ t("perm." ~ x) }}{% if x == "agents" %} ⚠{% endif %}</label>{% endfor %}</div>
+</div>{% endfor %}
+</div>
+<p class="small muted">⚠ {{ t("perm.agents_warn") }}</p>{% endmacro %}
+{% macro cell(c) %}{% if c %}<span class="perm-cell{% if c.agents %} danger{% endif %}" title="{{ t("perm.read") }}{% for x in c.perms %}, {{ t("perm." ~ x) }}{% endfor %}">{% if c.role %}{{ t("role." ~ c.role) }}{% else %}{{ t("role.custom") }} · {{ c.perms|length }}{% endif %}{% if c.group %} <span title="{{ t("users.via_group") }}">👥</span>{% endif %}{% if c.agents %} ⚠{% endif %}</span>{% else %}<span class="muted">—</span>{% endif %}{% endmacro %}
+
+<h1>{{ t("view.title") }}</h1>
+<p class="small muted">{{ t("view.hint") }}</p>
+{% if error %}<p class="error">{{ error }}</p>{% endif %}
+
+<section id="mfa" class="mfa-box{% if mfa_required %} on{% endif %}">
+  <h2>🔐 {{ t("users.mfa") }}</h2>
+  {% if mfa_required %}
+    <p>✓ <strong>{{ t("users.mfa_on") }}</strong></p>
+    {% if without_totp %}<p class="small muted">{{ t("users.mfa_pending", n=without_totp) }}</p>{% endif %}
+    <form method="post" action="/users/mfa"><input type="hidden" name="on" value="0"><button class="danger" data-ask="{{ t("users.mfa_off_ask") }}" onclick="return confirm(this.dataset.ask)">{{ t("users.mfa_turn_off") }}</button></form>
+  {% else %}
+    <p class="small muted">{{ t("users.mfa_hint") }}</p>
+    {% if owner_totp %}
+    <form method="post" action="/users/mfa" class="row narrow-form">
+      <input type="hidden" name="on" value="1">
+      <input name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]{6,7}" placeholder="{{ t("mfa.code_ph") }}" required>
+      <button class="primary">{{ t("users.mfa_turn_on") }}</button>
+    </form>
+    {% else %}
+    <p>{{ t("users.mfa_owner_first") }} <a href="/settings#totp">{{ t("nav.settings") }} →</a></p>
+    {% endif %}
+  {% endif %}
+</section>
+
+<section id="list">
+  <h2>{{ t("users.list") }}</h2>
+  <div class="stor-scroll">
+  <table class="stor users-table">
+    <thead><tr><th>{{ t("view.name") }}</th><th>{{ t("users.groups") }}</th>{% for p in projects %}<th>{{ p.name }}</th>{% endfor %}<th>2FA</th><th>{{ t("users.last_login") }}</th><th></th></tr></thead>
+    <tbody>
+    {% for v in users %}
+    <tr>
+      <td><strong>👤 {{ v.name }}</strong></td>
+      <td>{% for g in groups if g.id in v.groups %}<span class="chip">{{ g.name }}</span> {% else %}<span class="muted">—</span>{% endfor %}</td>
+      {% for p in projects %}<td>{{ cell(v.cells[p.id|string]) }}</td>{% endfor %}
+      <td>{% if v.totp %}<span class="ok">✓</span>{% else %}<span class="muted" title="{{ t("users.no_totp") }}">—</span>{% endif %}</td>
+      <td class="small muted">{{ v.last_login[:16]|replace("T", " ") if v.last_login else "—" }}</td>
+      <td class="acts"><button type="button" class="small" data-toggle-row="edit-u{{ v.id }}">{{ t("common.edit") }}</button></td>
+    </tr>
+    <tr id="edit-u{{ v.id }}" class="edit-row" hidden><td colspan="{{ projects|length + 5 }}">
+      <form method="post" action="/users/{{ v.id }}" enctype="multipart/form-data" class="stack narrow-form wide">
+        <strong>👤 {{ v.name }}</strong>
+        {% if groups %}<div class="small muted">{{ t("users.groups") }}:</div>
+        <div class="row wrap">{% for g in groups %}<label class="check small"><input type="checkbox" name="group" value="{{ g.id }}" {% if g.id in v.groups %}checked{% endif %}> {{ g.name }}</label>{% endfor %}</div>{% endif %}
+        {{ project_perms(v.own) }}
+        <input type="password" name="password" placeholder="{{ t("view.new_pw") }}" minlength="8" autocomplete="new-password">
+        <div class="row between">
+          <button class="primary">{{ t("common.save") }}</button>
+          <span class="row">
+          {% if v.totp %}<button class="small" formaction="/users/{{ v.id }}/mfa-reset" formnovalidate data-ask="{{ t("users.reset_ask") }} {{ v.name }}" onclick="return confirm(this.dataset.ask)">{{ t("users.reset_totp") }}</button>{% endif %}
+          <button class="danger" formaction="/users/{{ v.id }}/delete" formnovalidate data-ask="{{ t("view.delete_ask") }} {{ v.name }}" onclick="return confirm(this.dataset.ask)">{{ t("view.delete") }}</button>
+          </span>
+        </div>
+      </form>
+    </td></tr>
+    {% else %}
+    <tr><td colspan="{{ projects|length + 5 }}" class="muted">{{ t("users.none") }}</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  <details class="fold">
+    <summary><strong>＋ {{ t("view.add") }}</strong></summary>
+    <form method="post" action="/users" enctype="multipart/form-data" class="stack narrow-form wide">
+      <input name="name" placeholder="{{ t("view.name") }}" required maxlength="60" autocomplete="off">
+      <input type="password" name="password" placeholder="{{ t("view.pw") }}" required minlength="8" autocomplete="new-password">
+      {% if groups %}<div class="small muted">{{ t("users.groups") }}:</div>
+      <div class="row wrap">{% for g in groups %}<label class="check small"><input type="checkbox" name="group" value="{{ g.id }}"> {{ g.name }}</label>{% endfor %}</div>{% endif %}
+      {{ project_perms(none) }}
+      <button class="primary">{{ t("common.create") }}</button>
+    </form>
+  </details>
+</section>
+
+<section id="groups">
+  <h2>{{ t("users.groups") }}</h2>
+  <p class="small muted">{{ t("users.groups_hint") }}</p>
+  {% if groups %}
+  <div class="stor-scroll">
+  <table class="stor users-table">
+    <thead><tr><th>{{ t("users.group") }}</th><th>{{ t("users.members") }}</th>{% for p in projects %}<th>{{ p.name }}</th>{% endfor %}<th></th></tr></thead>
+    <tbody>
+    {% for g in groups %}
+    <tr>
+      <td><strong>👥 {{ g.name }}</strong></td>
+      <td>{% for v in users if v.id in g.members %}<span class="chip">{{ v.name }}</span> {% else %}<span class="muted">—</span>{% endfor %}</td>
+      {% for p in projects %}<td>{{ cell(g.cells[p.id|string]) }}</td>{% endfor %}
+      <td class="acts"><button type="button" class="small" data-toggle-row="edit-g{{ g.id }}">{{ t("common.edit") }}</button></td>
+    </tr>
+    <tr id="edit-g{{ g.id }}" class="edit-row" hidden><td colspan="{{ projects|length + 3 }}">
+      <form method="post" action="/groups/{{ g.id }}" enctype="multipart/form-data" class="stack narrow-form wide">
+        <input name="name" value="{{ g.name }}" required maxlength="60">
+        {% if users %}<div class="small muted">{{ t("users.members") }}:</div>
+        <div class="row wrap">{% for v in users %}<label class="check small"><input type="checkbox" name="member" value="{{ v.id }}" {% if v.id in g.members %}checked{% endif %}> {{ v.name }}</label>{% endfor %}</div>{% endif %}
+        {{ project_perms(g.perms) }}
+        <div class="row between">
+          <button class="primary">{{ t("common.save") }}</button>
+          <button class="danger" formaction="/groups/{{ g.id }}/delete" formnovalidate data-ask="{{ t("users.group_delete_ask") }} {{ g.name }}" onclick="return confirm(this.dataset.ask)">{{ t("users.group_delete") }}</button>
+        </div>
+      </form>
+    </td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% endif %}
+  <details class="fold">
+    <summary><strong>＋ {{ t("users.group_add") }}</strong></summary>
+    <form method="post" action="/groups" enctype="multipart/form-data" class="stack narrow-form wide">
+      <input name="name" placeholder="{{ t("users.group_name") }}" required maxlength="60" autocomplete="off">
+      {% if users %}<div class="small muted">{{ t("users.members") }}:</div>
+      <div class="row wrap">{% for v in users %}<label class="check small"><input type="checkbox" name="member" value="{{ v.id }}"> {{ v.name }}</label>{% endfor %}</div>{% endif %}
+      {{ project_perms(none) }}
+      <button class="primary">{{ t("common.create") }}</button>
+    </form>
+  </details>
+</section>
+{% endblock %}

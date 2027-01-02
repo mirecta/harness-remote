@@ -26,7 +26,7 @@ pub fn environment(cfg: &Config) -> Environment<'static> {
         "mfa.html",
         "feed.html",
         "workspace.html",
-        "user_home.html", "denied.html", "md_view.html"
+        "user_home.html", "denied.html", "md_view.html", "users.html", "login_mfa.html", "account.html"
     );
     env.add_global("base_url", cfg.base_url.clone());
     env.add_global("asset_v", super::asset_version());

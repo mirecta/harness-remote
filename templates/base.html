@@ -24,8 +24,9 @@
     <a href="/activity">{{ t("nav.activity") }}</a>
     <a href="/desktops">{{ t("nav.desktops") }}</a>
     <a href="/storage">{{ t("nav.storage") }}</a>
+    <a href="/users">{{ t("view.title") }}</a>
     <a href="/settings">{{ t("nav.settings") }}</a>
-    {% else %}<span class="muted small nav-user">👤 {{ actor()[6:] }}</span>{% endif %}
+    {% else %}<a href="/account" class="small nav-user">👤 {{ actor()[6:] }}</a>{% endif %}
     <span class="nav-sep"></span>
     <span class="langs">{% for code, label in langs %}<a href="/lang/{{ code }}" class="{% if code == lang() %}on{% endif %}">{{ label }}</a>{% endfor %}</span>
     <button class="icon-btn after-bell" data-theme-toggle title="Theme"></button>

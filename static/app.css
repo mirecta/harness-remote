@@ -819,3 +819,17 @@ a.att-ref:hover { border-color: var(--accent); }
 .perm-row .perm-role { padding: .15rem .3rem; }
 .perm-danger { color: var(--danger, #c0392b); }
 .nav-user { margin: 0 .3rem; }
+
+/* users page */
+.users-table td, .users-table th { white-space: nowrap; }
+.users-table .edit-row > td { background: var(--bg-sunken); white-space: normal; }
+.narrow-form.wide { max-width: 640px; }
+.perm-cell { font-size: .84rem; }
+.perm-cell.danger { color: var(--danger, #c0392b); }
+.mfa-box { border: 1px solid var(--line); border-radius: 10px; padding: .6rem 1rem; }
+.mfa-box.on { border-color: var(--c-done); }
+.row.wrap { flex-wrap: wrap; gap: .3rem .9rem; }
+.login-card.wide { max-width: 380px; }
+.qr-center { text-align: center; }
+.qr-center .qr { border-radius: 8px; background: #fff; padding: 6px; image-rendering: pixelated; }
+.ok { color: var(--c-done, #2a8); }

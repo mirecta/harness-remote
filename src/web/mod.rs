@@ -30,17 +30,35 @@ pub struct App {
     hub: Arc<crate::hub::Hub>,
     tpl: Arc<minijinja::Environment<'static>>,
     /// Recent wrong second-factor codes (brute-force brake).
-    mfa_failures: Arc<std::sync::Mutex<Vec<std::time::Instant>>>,
+    mfa_failures: Arc<std::sync::Mutex<HashMap<String, Vec<std::time::Instant>>>>,
+    /// Logins that passed the password and wait for the second factor, by the hash of their cookie.
+    pending_logins: Arc<std::sync::Mutex<HashMap<String, PendingLogin>>>,
+    /// Secrets of users setting up two-factor on their account page, by user id.
+    totp_setups: Arc<std::sync::Mutex<HashMap<i64, String>>>,
     /// "Add project to machine" jobs, key "slug/worker" → {state, output}.
     machine_jobs: Arc<std::sync::Mutex<HashMap<String, serde_json::Value>>>,
 }
 
 const COOKIE: &str = "harnessr_session";
+/// A login between the password and the second factor.
+const PRE_COOKIE: &str = "harnessr_pre";
+
+#[derive(Clone)]
+struct PendingLogin {
+    /// None = the owner.
+    viewer: Option<i64>,
+    name: String,
+    next: String,
+    /// A new secret when the account has no second factor yet and must set one up now.
+    setup: Option<String>,
+    until: std::time::Instant,
+    tries: u32,
+}
 
 pub async fn serve(store: Store) -> anyhow::Result<()> {
     let hub = crate::hub::Hub::new(store.clone());
     hub.start().await?;
-    let app = App { tpl: Arc::new(render::environment(&store.cfg)), store: store.clone(), hub, mfa_failures: Default::default(), machine_jobs: Default::default() };
+    let app = App { tpl: Arc::new(render::environment(&store.cfg)), store: store.clone(), hub, mfa_failures: Default::default(), machine_jobs: Default::default(), pending_logins: Default::default(), totp_setups: Default::default() };
 
     // Expire leases in the background even when nobody looks.
     let bg = store.clone();
@@ -93,9 +111,19 @@ pub async fn serve(store: Store) -> anyhow::Result<()> {
         .route("/settings/password", post(change_password))
         .route("/settings/tokens", post(create_token))
         .route("/settings/tokens/{id}/revoke", post(revoke_token))
-        .route("/settings/viewers", post(users::create))
-        .route("/settings/viewers/{id}", post(users::update))
-        .route("/settings/viewers/{id}/delete", post(users::delete))
+        .route("/users", get(users::page).post(users::create))
+        .route("/users/mfa", post(users::mfa_required))
+        .route("/users/{id}", post(users::update))
+        .route("/users/{id}/delete", post(users::delete))
+        .route("/users/{id}/mfa-reset", post(users::mfa_reset))
+        .route("/groups", post(users::group_create))
+        .route("/groups/{id}", post(users::group_update))
+        .route("/groups/{id}/delete", post(users::group_delete))
+        .route("/account", get(users::account))
+        .route("/account/password", post(users::account_password))
+        .route("/account/totp-start", post(users::account_totp_start))
+        .route("/account/totp-confirm", post(users::account_totp_confirm))
+        .route("/account/totp-disable", post(users::account_totp_disable))
         .route("/api/changes", get(changes))
         .route("/api/attachments", get(|State(app): State<App>, Query(q): Query<HashMap<String, String>>| async move { attachments_info(&app, &q).await }))
         .route("/api/tasks/{id}/move", post(api_move))
@@ -134,6 +162,7 @@ pub async fn serve(store: Store) -> anyhow::Result<()> {
     let router = Router::new()
         .merge(protected)
         .route("/login", get(login_page).post(login))
+        .route("/login/2fa", get(login_mfa_page).post(login_mfa))
         .route("/logout", post(logout))
         .route("/lang/{code}", get(set_lang))
         .route("/static/{*file}", get(static_file))
@@ -280,7 +309,10 @@ fn bearer(headers: &HeaderMap) -> Option<String> {
 async fn require_auth(State(app): State<App>, req: Request, next: Next) -> Response {
     let headers = req.headers();
     if let Some(tok) = cookie_token(headers) {
-        if app.store.session_valid(&tok).await.unwrap_or(false) {
+        // Sessions opened without a second factor end once it is required for everyone.
+        if app.store.mfa_required().await.unwrap_or(false) && !app.store.session_mfa_login(&tok).await.unwrap_or(false) {
+            let _ = app.store.delete_session(&tok).await;
+        } else if app.store.session_valid(&tok).await.unwrap_or(false) {
             return users::scope(users::Me::owner(), next.run(req)).await;
         }
         // Other users get only the routes their permissions allow (see users.rs).
@@ -337,14 +369,110 @@ async fn login(State(app): State<App>, Form(f): Form<LoginForm>) -> R {
         let has_password = app.store.setting("password_hash").await?.is_some();
         return app.page("login.html", context! { next => f.next, has_password, name, error });
     }
-    let token = app.store.create_session(viewer).await?;
     let next = f.next.filter(|n| n.starts_with('/') && !n.starts_with("//")).unwrap_or_else(|| "/".into());
-    let secure = if app.store.cfg.base_url.starts_with("https://") { "; Secure" } else { "" };
-    Ok((
-        [(header::SET_COOKIE, format!("{COOKIE}={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000{secure}"))],
-        Redirect::to(&next),
-    )
-        .into_response())
+    let has_totp = app.store.account_totp(viewer).await?;
+    if !has_totp && !app.store.mfa_required().await? {
+        return session_response(&app, viewer, false, &next).await;
+    }
+    // The second factor comes on its own page; until then the browser holds only a short-lived pending login.
+    let setup = if has_totp { None } else { Some(crate::store::Store::totp_new(if name.is_empty() { "owner" } else { name })?.0) };
+    let pre = crate::store::random_token();
+    let pending = PendingLogin {
+        viewer,
+        name: if name.is_empty() { "owner".into() } else { name.to_string() },
+        next,
+        setup,
+        until: std::time::Instant::now() + std::time::Duration::from_secs(600),
+        tries: 0,
+    };
+    {
+        let mut all = app.pending_logins.lock().unwrap();
+        all.retain(|_, p| p.until > std::time::Instant::now());
+        all.insert(crate::store::sha256_hex(&pre), pending);
+    }
+    Ok(([(header::SET_COOKIE, format!("{PRE_COOKIE}={pre}; Path=/login; HttpOnly; SameSite=Lax; Max-Age=600{}", secure_attr(&app)))], Redirect::to("/login/2fa")).into_response())
+}
+
+fn secure_attr(app: &App) -> &'static str {
+    if app.store.cfg.base_url.starts_with("https://") { "; Secure" } else { "" }
+}
+
+async fn session_response(app: &App, viewer: Option<i64>, mfa: bool, next: &str) -> R {
+    let token = app.store.create_session(viewer, mfa).await?;
+    if mfa && viewer.is_none() {
+        // The owner just gave a code: remote desktops are unlocked as after /mfa.
+        app.store.set_session_mfa(&token, rdp::MFA_MINUTES).await?;
+    }
+    let secure = secure_attr(app);
+    let mut res = Redirect::to(next).into_response();
+    let h = res.headers_mut();
+    h.append(header::SET_COOKIE, format!("{COOKIE}={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000{secure}").parse()?);
+    h.append(header::SET_COOKIE, format!("{PRE_COOKIE}=; Path=/login; Max-Age=0").parse()?);
+    Ok(res)
+}
+
+fn pending_login(app: &App, headers: &HeaderMap) -> Option<(String, PendingLogin)> {
+    let key = crate::store::sha256_hex(&cookie(headers, PRE_COOKIE)?);
+    let p = app.pending_logins.lock().unwrap().get(&key).cloned()?;
+    (p.until > std::time::Instant::now()).then_some((key, p))
+}
+
+async fn login_mfa_render(app: &App, p: &PendingLogin, error: &str) -> R {
+    let (secret, qr) = match &p.setup {
+        Some(s) => {
+            let (secret, _, qr) = crate::store::Store::totp_show(s, &p.name)?;
+            (secret, qr)
+        }
+        None => Default::default(),
+    };
+    app.page("login_mfa.html", context! { name => p.name, setup => p.setup.is_some(), secret, qr, error })
+}
+
+async fn login_mfa_page(State(app): State<App>, headers: HeaderMap) -> R {
+    let Some((_, p)) = pending_login(&app, &headers) else { return back("/login") };
+    login_mfa_render(&app, &p, "").await
+}
+
+#[derive(Deserialize)]
+struct CodeOnly {
+    code: String,
+}
+
+async fn login_mfa(State(app): State<App>, headers: HeaderMap, Form(f): Form<CodeOnly>) -> R {
+    let Some((key, p)) = pending_login(&app, &headers) else { return back("/login") };
+    let account = p.viewer.map(|id| format!("user:{id}")).unwrap_or_else(|| "owner".into());
+    if let Err(e) = rdp::mfa_brake_for(&app, &account, false) {
+        return login_mfa_render(&app, &p, &e).await;
+    }
+    let ok = match &p.setup {
+        Some(secret) => app.store.account_totp_setup(p.viewer, secret, &f.code).await?,
+        None => app.store.account_totp_verify(p.viewer, &f.code).await?,
+    };
+    if ok {
+        app.pending_logins.lock().unwrap().remove(&key);
+        tracing::info!("login with second factor: {}{}", p.name, if p.setup.is_some() { " (set up now)" } else { "" });
+        return session_response(&app, p.viewer, true, &p.next).await;
+    }
+    tracing::warn!("wrong second-factor code at login: {}", p.name);
+    let error = rdp::mfa_brake_for(&app, &account, true).err().unwrap_or_else(|| t("mfa.wrong"));
+    // A pending login gets a few tries, then the password is asked again.
+    let left = {
+        let mut all = app.pending_logins.lock().unwrap();
+        match all.get_mut(&key) {
+            Some(x) if x.tries < 4 => {
+                x.tries += 1;
+                true
+            }
+            _ => {
+                all.remove(&key);
+                false
+            }
+        }
+    };
+    if !left {
+        return back("/login");
+    }
+    login_mfa_render(&app, &p, &error).await
 }
 
 async fn logout(State(app): State<App>, headers: HeaderMap) -> R {
@@ -1148,15 +1276,13 @@ async fn settings(State(app): State<App>) -> R {
 /// Settings page; `totp_error` is shown next to the second-factor form.
 pub(crate) async fn settings_render(app: &App, new_token: &str, totp_error: Option<String>) -> R {
     let tokens = app.store.api_tokens().await?;
-    let viewers = app.store.viewers().await?;
-    let projects = app.store.projects(true).await?;
     let cfg = &app.store.cfg;
     let totp_on = app.store.totp_enabled().await?;
     let pending = if totp_on { None } else { app.store.totp_pending().await? };
     let (totp_secret, totp_qr) = pending.map(|(s, _, q)| (s, q)).unwrap_or_default();
     app.page(
         "settings.html",
-        context! { tokens, viewers, projects, perms => users::PERMS, roles => users::ROLES, ssh => cfg.ssh_command, base_url => cfg.base_url, new_token,
+        context! { tokens, ssh => cfg.ssh_command, base_url => cfg.base_url, new_token,
                    ntfy => cfg.notify.ntfy_url.is_some(), telegram => cfg.notify.telegram_bot_token.is_some(),
                    totp_on, totp_secret, totp_qr, totp_error },
     )

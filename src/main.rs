@@ -280,7 +280,11 @@ async fn main() -> Result<()> {
         }
         Cmd::TotpReset => {
             store.totp_disable().await?;
-            println!("Two-factor authentication is off. Remote desktops stay locked until it is set up again in Settings.");
+            if store.mfa_required().await? {
+                println!("The owner's second factor is removed. Two-factor is required for everyone: the next login sets up a new authenticator.");
+            } else {
+                println!("Two-factor authentication is off. Remote desktops stay locked until it is set up again in Settings.");
+            }
         }
         Cmd::RdpConnect { worker } => {
             let r = hub::rdp_connect(&hub::Hub::socket_path(&store), &worker).await;

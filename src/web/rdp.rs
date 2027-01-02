@@ -15,7 +15,7 @@ use crate::hub::Tunnel;
 use crate::i18n::t;
 
 /// How long a passed second factor unlocks remote desktops in this browser.
-const MFA_MINUTES: i64 = 12 * 60;
+pub(super) const MFA_MINUTES: i64 = 12 * 60;
 /// Wrong codes allowed per 5 minutes (all browsers together).
 const MFA_MAX_FAILURES: usize = 5;
 
@@ -26,11 +26,15 @@ async fn mfa_ok(app: &App, headers: &HeaderMap) -> bool {
     }
 }
 
-/// Counts recent failures; Err when too many to try again now.
-fn mfa_brake(app: &App, failed: bool) -> Result<(), String> {
-    let mut g = app.mfa_failures.lock().unwrap();
+/// Counts recent failures of an account ("owner", "user:<id>"); Err when too many to try again now.
+pub(super) fn mfa_brake_for(app: &App, account: &str, failed: bool) -> Result<(), String> {
+    let mut all = app.mfa_failures.lock().unwrap();
     let cutoff = std::time::Instant::now() - std::time::Duration::from_secs(300);
-    g.retain(|t| *t > cutoff);
+    all.retain(|_, g| {
+        g.retain(|t| *t > cutoff);
+        !g.is_empty()
+    });
+    let g = all.entry(account.to_string()).or_default();
     if failed {
         g.push(std::time::Instant::now());
     }
@@ -38,6 +42,10 @@ fn mfa_brake(app: &App, failed: bool) -> Result<(), String> {
         return Err(t("mfa.too_many"));
     }
     Ok(())
+}
+
+fn mfa_brake(app: &App, failed: bool) -> Result<(), String> {
+    mfa_brake_for(app, "owner", failed)
 }
 
 // ------------------------------------------------------------- Claude accounts

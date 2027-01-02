@@ -132,8 +132,24 @@ pub struct Viewer {
     pub id: i64,
     pub name: String,
     pub projects: Vec<i64>,
-    /// Permissions per project (read is implied for every project listed).
+    /// Permissions per project (read is implied for every project listed): their own and their groups' together.
     pub perms: std::collections::HashMap<i64, Vec<String>>,
+    /// Their own permissions (without groups).
+    pub own: std::collections::HashMap<i64, Vec<String>>,
+    pub groups: Vec<i64>,
+    /// Has a second factor.
+    pub totp: bool,
+    pub last_login: Option<String>,
+}
+
+/// A group of users with permissions per project.
+#[derive(Debug, Clone, Serialize)]
+pub struct Group {
+    pub id: i64,
+    pub name: String,
+    pub perms: std::collections::HashMap<i64, Vec<String>>,
+    /// User ids.
+    pub members: Vec<i64>,
 }
 
 /// Event row with project/task names for the activity feed.

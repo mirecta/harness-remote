@@ -1,0 +1,45 @@
+{% extends "base.html" %}
+{% block title %}{{ t("acct.title") }} · harnessr{% endblock %}
+{% block main_class %}settings{% endblock %}
+{% block content %}
+<h1>👤 {{ user.name }}</h1>
+{% if msg %}<p class="ok">✓ {{ msg }}</p>{% endif %}
+{% if error %}<p class="error">{{ error }}</p>{% endif %}
+
+<section id="totp">
+  <h2>🔐 {{ t("mfa.title") }}</h2>
+  {% if user.totp %}
+    <p>✓ {{ t("acct.totp_on") }}</p>
+    {% if not required %}
+    <form method="post" action="/account/totp-disable" class="row narrow-form">
+      <input name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]{6,7}" placeholder="{{ t("mfa.code_ph") }}" required>
+      <button class="danger">{{ t("set.totp_disable") }}</button>
+    </form>
+    {% endif %}
+  {% elif secret %}
+    <p>{{ t("set.totp_scan") }}</p>
+    <div class="totp-setup">
+      <img src="data:image/png;base64,{{ qr }}" alt="QR" width="200" height="200">
+      <div class="stack">
+        <p class="small muted">{{ t("set.totp_manual") }}<br><code class="secret">{{ secret }}</code></p>
+        <form method="post" action="/account/totp-confirm" class="row">
+          <input name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]{6,7}" placeholder="{{ t("mfa.code_ph") }}" required autofocus>
+          <button class="primary">{{ t("set.totp_confirm") }}</button>
+        </form>
+      </div>
+    </div>
+  {% else %}
+    <p class="small muted">{{ t("acct.totp_hint") }}</p>
+    <form method="post" action="/account/totp-start"><button class="primary">{{ t("set.totp_enable") }}</button></form>
+  {% endif %}
+</section>
+
+<section>
+  <h2>{{ t("set.password") }}</h2>
+  <form method="post" action="/account/password" class="stack narrow-form">
+    <input type="password" name="current" placeholder="{{ t("set.current_pw") }}" required autocomplete="current-password">
+    <input type="password" name="new" placeholder="{{ t("set.new_pw") }}" required minlength="8" autocomplete="new-password">
+    <button>{{ t("set.change") }}</button>
+  </form>
+</section>
+{% endblock %}
