@@ -544,8 +544,51 @@ document.querySelectorAll(".claude-acc[data-worker]").forEach((box) => {
       list.append(li);
     }
     if (v.accounts.length) kids.push(list);
+    kids.push(loginUi());
     kids.push(el("p", { className: "small muted", textContent: d.hint }));
     box.replaceChildren(...kids);
+  };
+  // Sign in to another account from here: the machine prints a URL, you sign in on this device and paste the code.
+  const loginUi = () => {
+    const wrap = el("div", { className: "acc-login" });
+    const post = async (body) => {
+      const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+      if (!r.ok) throw new Error(await errText(r));
+      return r.json();
+    };
+    const start = el("button", { type: "button", className: "small-btn", textContent: "＋ " + d.login, onclick: async () => {
+      start.disabled = true; start.textContent = d.loginWait;
+      try {
+        const v = await post({ action: "login_start" });
+        const code = el("input", { placeholder: d.loginCode, autocomplete: "off", className: "grow" });
+        const ok = el("button", { type: "button", className: "primary small-btn", textContent: d.loginDone });
+        const cancel = el("button", { type: "button", className: "small-btn", textContent: "✕", title: d.loginCancel, onclick: async () => { try { await post({ action: "login_cancel" }); } catch (e) {} wrap.replaceWith(loginUi()); } });
+        const msg = el("p", { className: "small muted" });
+        ok.onclick = async () => {
+          if (!code.value.trim()) return code.focus();
+          ok.disabled = true; msg.textContent = d.loginWait;
+          try { render(await post({ action: "login_code", code: code.value.trim() })); }
+          catch (e) {
+            // The machine's sign-in is over: start again.
+            const again = loginUi();
+            again.append(el("p", { className: "small error", textContent: e.message }));
+            wrap.replaceWith(again);
+          }
+        };
+        code.addEventListener("keydown", (e) => { if (e.key === "Enter") ok.click(); });
+        wrap.replaceChildren(
+          el("p", { className: "small", textContent: d.loginStep1 + " " },
+            el("a", { href: v.url, target: "_blank", rel: "noopener", textContent: d.loginOpen + " ↗" })),
+          el("p", { className: "small", textContent: d.loginStep2 }),
+          el("div", { className: "row" }, code, ok, cancel), msg);
+        code.focus();
+      } catch (e) {
+        start.disabled = false; start.textContent = "＋ " + d.login;
+        wrap.append(el("p", { className: "small error", textContent: /unknown method/.test(e.message) ? d.old : e.message }));
+      }
+    } });
+    wrap.append(start);
+    return wrap;
   };
   const act = async (action, id) => {
     box.querySelectorAll("button").forEach((b) => (b.disabled = true));

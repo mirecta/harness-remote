@@ -486,6 +486,127 @@ async fn claude_upkeep(st: Arc<State>) {
     }
 }
 
+/// A `claude auth login` waiting for the code from the web (the person signs in on their own device).
+struct Login {
+    child: tokio::process::Child,
+    stdin: tokio::process::ChildStdin,
+    out: Arc<Mutex<String>>,
+}
+
+static LOGIN: tokio::sync::Mutex<Option<Login>> = tokio::sync::Mutex::const_new(None);
+
+fn strip_ansi(s: &str) -> String {
+    let mut out = String::new();
+    let mut it = s.chars().peekable();
+    while let Some(c) = it.next() {
+        if c != '\x1b' {
+            out.push(c);
+            continue;
+        }
+        match it.next() {
+            // CSI: up to the final letter.
+            Some('[') => while let Some(c) = it.next() { if c.is_ascii_alphabetic() || c == '~' { break } },
+            // OSC (e.g. hyperlinks): up to BEL or ESC \.
+            Some(']') => while let Some(c) = it.next() {
+                if c == '\x07' { break }
+                if c == '\x1b' { it.next(); break }
+            },
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Starts `claude auth login` in a pseudo terminal (it needs one) and returns the sign-in URL it prints.
+async fn login_start(bin: &Path) -> Result<String> {
+    if let Some(mut old) = LOGIN.lock().await.take() {
+        let _ = old.child.kill().await;
+    }
+    let mut cmd = tokio::process::Command::new("script");
+    cmd.args(["-qfec", &format!("{} auth login", shq(&bin.to_string_lossy())), "/dev/null"]);
+    // No browser on this machine: it prints the URL instead.
+    cmd.env("BROWSER", "true").env_remove("DISPLAY").env_remove("WAYLAND_DISPLAY");
+    for (k, _) in std::env::vars_os() {
+        if k.to_string_lossy().starts_with("CLAUDECODE") || k == "CLAUDE_CODE_ENTRYPOINT" {
+            cmd.env_remove(k);
+        }
+    }
+    let mut child = cmd
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .context("starting `script` (util-linux) for claude auth login")?;
+    let stdin = child.stdin.take().unwrap();
+    let mut stdout = child.stdout.take().unwrap();
+    let out = Arc::new(Mutex::new(String::new()));
+    let buf = out.clone();
+    tokio::spawn(async move {
+        use tokio::io::AsyncReadExt;
+        let mut b = [0u8; 4096];
+        while let Ok(n) = stdout.read(&mut b).await {
+            if n == 0 {
+                break;
+            }
+            buf.lock().unwrap().push_str(&String::from_utf8_lossy(&b[..n]));
+        }
+    });
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    let url = loop {
+        let text = strip_ansi(&out.lock().unwrap());
+        if let Some(i) = text.find("https://") {
+            let url: String = text[i..].chars().take_while(|c| !c.is_whitespace()).collect();
+            // The whole URL is there once the prompt after it is.
+            if text.contains("Paste code") || text[i..].contains('\n') {
+                break url;
+            }
+        }
+        if std::time::Instant::now() > deadline {
+            let _ = child.kill().await;
+            bail!("claude auth login printed no URL: {}", text.trim());
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    };
+    *LOGIN.lock().await = Some(Login { child, stdin, out });
+    // Nobody finished it: give up after 15 minutes.
+    tokio::spawn(async {
+        tokio::time::sleep(Duration::from_secs(15 * 60)).await;
+        if let Some(mut l) = LOGIN.lock().await.take() {
+            let _ = l.child.kill().await;
+        }
+    });
+    Ok(url)
+}
+
+/// Types the code from the sign-in page into the waiting `claude auth login`.
+async fn login_code(code: &str) -> Result<String> {
+    use tokio::io::AsyncWriteExt;
+    let code = code.trim();
+    if code.is_empty() || code.len() > 2000 || !code.chars().all(|c| c.is_ascii_graphic()) {
+        bail!("that does not look like a sign-in code");
+    }
+    let mut l = LOGIN.lock().await.take().ok_or_else(|| anyhow!("no sign-in is waiting for a code: start it again"))?;
+    let before = l.out.lock().unwrap().len();
+    l.stdin.write_all(format!("{code}\r").as_bytes()).await?;
+    l.stdin.flush().await?;
+    let status = match tokio::time::timeout(Duration::from_secs(90), l.child.wait()).await {
+        Ok(s) => s?,
+        Err(_) => {
+            let _ = l.child.kill().await;
+            bail!("claude auth login did not finish in 90 s");
+        }
+    };
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let text = strip_ansi(&l.out.lock().unwrap()[before..]);
+    let text = text.replace(code, "").trim().to_string();
+    if !status.success() {
+        let last = text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with("Finishing")).last().unwrap_or("").to_string();
+        bail!("sign-in failed (wrong or expired code?){}", if last.is_empty() { String::new() } else { format!(": {last}") });
+    }
+    Ok(text)
+}
+
 /// Any `claude` on this machine, however old (the updater fixes "too old").
 fn installed_claude_any() -> Option<PathBuf> {
     let mut dirs: Vec<PathBuf> = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default();
@@ -872,6 +993,25 @@ async fn handle(st: &Arc<State>, method: &str, p: &Value) -> Result<Value> {
             let info = claude_info(st).await;
             let _ = st.out.send(json!({"type": "claude", "info": info}).to_string());
             Ok(json!({"log": log, "info": info}))
+        }
+        "claude.login_start" => {
+            let bin = installed_claude_any().ok_or_else(|| anyhow!("Claude Code is not installed on this machine (install it above first)"))?;
+            // The account in use now stays saved, to switch back to it.
+            let _ = crate::accounts::list(0);
+            let url = login_start(&bin).await?;
+            Ok(json!({"url": url}))
+        }
+        "claude.login_code" => {
+            let out = login_code(p["code"].as_str().unwrap_or("")).await?;
+            let mut v = crate::accounts::list(st.sessions.lock().unwrap().len())?;
+            v["login_output"] = json!(out);
+            Ok(v)
+        }
+        "claude.login_cancel" => {
+            if let Some(mut l) = LOGIN.lock().await.take() {
+                let _ = l.child.kill().await;
+            }
+            Ok(json!({}))
         }
         "claude.forget" => crate::accounts::forget(p["id"].as_str().unwrap_or("")).map(|_| json!({})),
         "tunnel.open" => {

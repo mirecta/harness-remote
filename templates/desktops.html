@@ -28,7 +28,9 @@
     {% if w.online %}
     <div class="claude-acc" data-worker="{{ w.name }}" data-loading="{{ t("acc.loading") }}" data-none="{{ t("acc.none") }}" data-switch="{{ t("acc.switch") }}"
       data-forget="{{ t("acc.forget") }}" data-forget-ask="{{ t("acc.forget_ask") }}" data-running="{{ t("acc.running") }}" data-hint="{{ t("acc.hint") }}"
-      data-title="{{ t("acc.title") }}" data-now="{{ t("acc.now") }}" data-old="{{ t("acc.old_worker") }}"><p class="small muted">{{ t("acc.loading") }}</p></div>
+      data-title="{{ t("acc.title") }}" data-now="{{ t("acc.now") }}" data-old="{{ t("acc.old_worker") }}"
+      data-login="{{ t("acc.login") }}" data-login-wait="{{ t("acc.login_wait") }}" data-login-code="{{ t("acc.login_code") }}" data-login-done="{{ t("acc.login_done") }}"
+      data-login-cancel="{{ t("common.cancel") }}" data-login-step1="{{ t("acc.login_step1") }}" data-login-step2="{{ t("acc.login_step2") }}" data-login-open="{{ t("acc.login_open") }}"><p class="small muted">{{ t("acc.loading") }}</p></div>
     {% endif %}
   </div>
 {% else %}

@@ -51,10 +51,25 @@ pub async fn claude_accounts(State(app): State<App>, Path(worker): Path<String>)
 #[derive(Deserialize)]
 pub struct AccountAction {
     action: String,
+    #[serde(default)]
     id: String,
+    /// Sign-in code from the Claude page (action "login_code").
+    #[serde(default)]
+    code: String,
 }
 
 pub async fn claude_account_action(State(app): State<App>, Path(worker): Path<String>, axum::Json(b): axum::Json<AccountAction>) -> R {
+    // Signing in: the worker runs `claude auth login`, the person opens its URL on any device and sends back the code.
+    let login = match b.action.as_str() {
+        "login_start" => Some(("claude.login_start", serde_json::json!({}), 40)),
+        "login_code" => Some(("claude.login_code", serde_json::json!({"code": b.code}), 120)),
+        "login_cancel" => Some(("claude.login_cancel", serde_json::json!({}), 20)),
+        _ => None,
+    };
+    if let Some((method, params, secs)) = login {
+        let v = app.hub.request(&worker, method, params, std::time::Duration::from_secs(secs)).await?;
+        return Ok(axum::Json(v).into_response());
+    }
     let method = match b.action.as_str() {
         "switch" => "claude.switch",
         "forget" => "claude.forget",
