@@ -15,6 +15,16 @@ use crate::notify;
 
 pub const HUMAN: &str = "human";
 
+tokio::task_local! {
+    /// The person behind the current web request: "human" = the owner, "human:<name>" = another user.
+    pub static ACTOR: String;
+}
+
+/// Author for what a person does (the owner outside web requests: CLI, tokens).
+pub fn human() -> String {
+    ACTOR.try_with(|a| a.clone()).unwrap_or_else(|_| HUMAN.to_string())
+}
+
 pub fn now() -> String {
     Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string()
 }
@@ -491,7 +501,7 @@ impl Store {
         for (i, id) in ids.iter().enumerate() {
             sqlx::query("UPDATE tasks SET rank = ? WHERE id = ?").bind(base + 1000.0 * i as f64).bind(id).execute(&self.pool).await?;
         }
-        self.event(Some(project_id), None, "reorder", HUMAN, "To do sorted by priority", json!({})).await?;
+        self.event(Some(project_id), None, "reorder", &human(), "To do sorted by priority", json!({})).await?;
         Ok(())
     }
 
@@ -731,7 +741,7 @@ impl Store {
         Ok(sqlx::query_scalar(&format!(
             "SELECT id FROM tasks WHERE project_id = ? AND status = 'todo' AND {DEPS_DONE}
                AND (SELECT COUNT(*) FROM agent_sessions s JOIN session_tasks st ON st.session_id = s.id WHERE st.task_id = tasks.id AND s.started_by = 'autopilot'
-                      AND s.created_at >= COALESCE((SELECT MAX(e.created_at) FROM events e WHERE e.task_id = tasks.id AND e.author = 'human'), '')) < 2
+                      AND s.created_at >= COALESCE((SELECT MAX(e.created_at) FROM events e WHERE e.task_id = tasks.id AND (e.author = 'human' OR e.author LIKE 'human:%')), '')) < 2
              ORDER BY rank, id"
         ))
         .bind(project_id)
@@ -800,8 +810,8 @@ impl Store {
         } else {
             (format!("↩ Changes requested\n\n{}", comment.trim()), "todo")
         };
-        let ev = self.task_event(&task, "review", HUMAN, &kind_body, json!({"approved": approve})).await?;
-        let task = self.set_status(id, target, HUMAN, "").await?;
+        let ev = self.task_event(&task, "review", &human(), &kind_body, json!({"approved": approve})).await?;
+        let task = self.set_status(id, target, &human(), "").await?;
         Ok((task, ev))
     }
 
@@ -866,7 +876,7 @@ impl Store {
             .await?;
         let task = self.task(q.task_id).await?;
         let ev = self
-            .task_event(&task, "answer", HUMAN, &format!("**Q:** {}\n\n**A:** {}", q.question, answer.trim()), json!({"question_id": question_id}))
+            .task_event(&task, "answer", &human(), &format!("**Q:** {}\n\n**A:** {}", q.question, answer.trim()), json!({"question_id": question_id}))
             .await?;
         // Unblock when no other question is pending.
         let pending: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM questions WHERE task_id = ? AND answer IS NULL")
@@ -945,7 +955,7 @@ impl Store {
             .bind(&mime)
             .bind(bytes.len() as i64)
             .bind(&rel)
-            .bind(HUMAN)
+            .bind(human())
             .execute(&self.pool)
             .await?
             .last_insert_rowid())
@@ -1778,16 +1788,22 @@ impl Store {
         let rows: Vec<(i64, String)> = sqlx::query_as("SELECT id, name FROM viewers ORDER BY name").fetch_all(&self.pool).await?;
         let mut out = Vec::new();
         for (id, name) in rows {
-            out.push(Viewer { id, name, projects: self.viewer_projects(id).await? });
+            out.push(self.viewer_with_perms(id, name).await?);
         }
         Ok(out)
     }
 
-    async fn viewer_projects(&self, id: i64) -> Result<Vec<i64>> {
-        Ok(sqlx::query_scalar("SELECT project_id FROM viewer_projects WHERE viewer_id = ?").bind(id).fetch_all(&self.pool).await?)
+    async fn viewer_with_perms(&self, id: i64, name: String) -> Result<Viewer> {
+        let rows: Vec<(i64, String)> = sqlx::query_as("SELECT project_id, perms FROM viewer_projects WHERE viewer_id = ?").bind(id).fetch_all(&self.pool).await?;
+        let projects = rows.iter().map(|r| r.0).collect();
+        let perms = rows
+            .into_iter()
+            .map(|(p, perms)| (p, perms.split(',').map(str::trim).filter(|x| !x.is_empty()).map(String::from).collect()))
+            .collect();
+        Ok(Viewer { id, name, projects, perms })
     }
 
-    /// The read-only user of this browser session, with the projects allowed right now.
+    /// The user of this browser session, with the projects and permissions they have right now.
     pub async fn session_viewer(&self, token: &str) -> Result<Option<Viewer>> {
         let row: Option<(i64, String)> =
             sqlx::query_as("SELECT v.id, v.name FROM web_sessions s JOIN viewers v ON v.id = s.viewer_id WHERE s.token_hash = ? AND s.expires_at > ?")
@@ -1796,7 +1812,7 @@ impl Store {
                 .fetch_optional(&self.pool)
                 .await?;
         let Some((id, name)) = row else { return Ok(None) };
-        Ok(Some(Viewer { id, name, projects: self.viewer_projects(id).await? }))
+        Ok(Some(self.viewer_with_perms(id, name).await?))
     }
 
     pub async fn check_viewer(&self, name: &str, password: &str) -> Result<Option<i64>> {
@@ -1809,10 +1825,15 @@ impl Store {
         Ok(password_matches(password, &hash)?.then_some(id))
     }
 
-    pub async fn create_viewer(&self, name: &str, password: &str, projects: &[i64]) -> Result<i64> {
+    /// `projects`: (project id, permissions) — read is implied.
+    pub async fn create_viewer(&self, name: &str, password: &str, projects: &[(i64, Vec<String>)]) -> Result<i64> {
         let name = name.trim();
         if name.is_empty() {
             bail!("name is empty");
+        }
+        // Their actions are signed "human:<name>".
+        if name.contains(|c: char| c == ':' || c.is_control()) {
+            bail!("name must not contain ':'");
         }
         let hash = hash_password(password)?;
         let mut tx = self.pool.begin().await?;
@@ -1826,25 +1847,36 @@ impl Store {
                 _ => e.into(),
             })?
             .last_insert_rowid();
-        for p in projects {
-            sqlx::query("INSERT OR IGNORE INTO viewer_projects (viewer_id, project_id) VALUES (?, ?)").bind(id).bind(p).execute(&mut *tx).await?;
-        }
+        Self::set_viewer_projects(&mut tx, id, projects).await?;
         tx.commit().await?;
         Ok(id)
     }
 
-    /// Sets the allowed projects; a non-empty password replaces the old one and logs the user out everywhere.
-    pub async fn update_viewer(&self, id: i64, password: &str, projects: &[i64]) -> Result<()> {
+    async fn set_viewer_projects(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>, id: i64, projects: &[(i64, Vec<String>)]) -> Result<()> {
+        sqlx::query("DELETE FROM viewer_projects WHERE viewer_id = ?").bind(id).execute(&mut **tx).await?;
+        for (p, perms) in projects {
+            let mut perms: Vec<&str> = perms.iter().map(String::as_str).collect();
+            if !perms.contains(&"read") {
+                perms.insert(0, "read");
+            }
+            sqlx::query("INSERT OR IGNORE INTO viewer_projects (viewer_id, project_id, perms) VALUES (?, ?, ?)")
+                .bind(id)
+                .bind(p)
+                .bind(perms.join(","))
+                .execute(&mut **tx)
+                .await?;
+        }
+        Ok(())
+    }
+
+    pub async fn update_viewer(&self, id: i64, password: &str, projects: &[(i64, Vec<String>)]) -> Result<()> {
         let hash = if password.is_empty() { None } else { Some(hash_password(password)?) };
         let mut tx = self.pool.begin().await?;
         if let Some(hash) = hash {
             sqlx::query("UPDATE viewers SET password_hash = ? WHERE id = ?").bind(hash).bind(id).execute(&mut *tx).await?;
             sqlx::query("DELETE FROM web_sessions WHERE viewer_id = ?").bind(id).execute(&mut *tx).await?;
         }
-        sqlx::query("DELETE FROM viewer_projects WHERE viewer_id = ?").bind(id).execute(&mut *tx).await?;
-        for p in projects {
-            sqlx::query("INSERT OR IGNORE INTO viewer_projects (viewer_id, project_id) VALUES (?, ?)").bind(id).bind(p).execute(&mut *tx).await?;
-        }
+        Self::set_viewer_projects(&mut tx, id, projects).await?;
         tx.commit().await?;
         Ok(())
     }

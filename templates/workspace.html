@@ -135,7 +135,7 @@
     </section>
   </div>
 </div>
-<script>window.I18N = {{ i18n|tojson }};</script>
+<script>window.I18N = {{ i18n|tojson }}; window.ME = {{ actor()|tojson }};</script>
 <script src="/static/vendor/highlight.min.js?v={{ asset_v }}"></script>
 <script src="/static/vendor/glsl.min.js?v={{ asset_v }}"></script>
 <script src="/static/vendor/marked.min.js?v={{ asset_v }}"></script>

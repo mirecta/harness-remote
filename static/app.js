@@ -717,3 +717,27 @@ document.querySelectorAll("button.claude-update[data-worker]").forEach((btn) => 
     }
   });
 });
+
+// Settings → users: a role fills the permissions of a project; ticking by hand shows the matching role.
+document.querySelectorAll(".perm-row").forEach((row) => {
+  const proj = row.querySelector(".perm-proj input");
+  const role = row.querySelector(".perm-role");
+  const boxes = [...row.querySelectorAll(".perm-list input")];
+  const sync = () => {
+    const on = boxes.filter((b) => b.checked).map((b) => b.value).sort().join(",");
+    const match = [...role.options].find((o) => o.value && (o.dataset.perms || "").split(",").filter(Boolean).sort().join(",") === on);
+    role.value = match ? match.value : "";
+    row.classList.toggle("off", !proj.checked);
+  };
+  role.addEventListener("change", () => {
+    const o = role.selectedOptions[0];
+    if (!o || !o.value) return;
+    const want = (o.dataset.perms || "").split(",");
+    boxes.forEach((b) => { b.checked = want.includes(b.value); });
+    proj.checked = true;
+    sync();
+  });
+  boxes.forEach((b) => b.addEventListener("change", () => { if (b.checked) proj.checked = true; sync(); }));
+  proj.addEventListener("change", sync);
+  sync();
+});

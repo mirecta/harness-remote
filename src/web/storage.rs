@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use super::{back, App, R};
 use crate::i18n::t;
-use crate::store::HUMAN;
+use crate::store::human;
 
 #[derive(Deserialize)]
 pub struct PageQuery {
@@ -47,8 +47,8 @@ pub async fn tasks(State(app): State<App>, Form(f): Form<Vec<(String, String)>>)
     let mut skipped = 0;
     for id in ids {
         let done = match get("action") {
-            "files" => app.store.delete_task_files(id, HUMAN).await?,
-            "tasks" => app.store.delete_finished_task(id, HUMAN).await?,
+            "files" => app.store.delete_task_files(id, &human()).await?,
+            "tasks" => app.store.delete_finished_task(id, &human()).await?,
             _ => false,
         };
         skipped += i64::from(!done);

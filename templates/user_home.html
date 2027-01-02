@@ -1,0 +1,30 @@
+{% extends "base.html" %}
+{% import "macros.html" as m %}
+{% block content %}
+<section>
+  <h2>{{ t("dash.projects") }}</h2>
+  <div class="projects">
+  {% for p in projects %}
+    <a class="project{% if p.archived %} archived{% endif %}" href="/p/{{ p.slug }}">
+      <div class="row between"><strong>{{ p.name }}</strong><span class="muted small">{{ p.slug }}</span></div>
+      {% if p.description %}<div class="muted small clip">{{ p.description }}</div>{% endif %}
+      <div class="bar"><span style="width: {% if p.total > 0 %}{{ (100 * p.done / p.total)|int }}{% else %}0{% endif %}%"></span></div>
+      <div class="card-meta">
+        <span>{{ p.done }}/{{ p.total }} {{ t("common.done_of") }}</span>
+        {% if p.in_progress %}<span class="st-in_progress-t" title="{{ "in_progress"|status_label }}">▶ {{ p.in_progress }}</span>{% endif %}
+        {% if p.review %}<span class="st-review-t" title="{{ "review"|status_label }}">👁 {{ p.review }}</span>{% endif %}
+        {% if p.todo %}<span class="muted" title="{{ "todo"|status_label }}">○ {{ p.todo }}</span>{% endif %}
+      </div>
+    </a>
+  {% else %}
+    <p class="empty">{{ t("view.no_projects") }}</p>
+  {% endfor %}
+  </div>
+</section>
+{% if active %}
+<section>
+  <h2>{{ t("dash.active") }}</h2>
+  <div class="cards">{% for x in active %}{{ m.card(x, true) }}{% endfor %}</div>
+</section>
+{% endif %}
+{% endblock %}

@@ -2,18 +2,20 @@
 {% import "macros.html" as m %}
 {% block title %}#{{ task.id }} {{ task.title }} · harnessr{% endblock %}
 {% block content %}
+{% set edit = can("edit", project.id) %}{% set agents = can("agents", project.id) %}
 <div class="crumbs small"><a href="/p/{{ project.slug }}">← {{ project.name }}</a></div>
 <div class="row between head task-head">
   <h1><span class="muted">#{{ task.id }}</span> {{ task.title }}</h1>
   <div class="row">
     {{ m.status(task.status) }}
-    <button type="button" onclick="const d=document.getElementById('task-edit'); d.open=!d.open; if(d.open) d.querySelector('input[name=title]').focus()">{{ t("task.edit") }}</button>
+    {% if edit %}<button type="button" onclick="const d=document.getElementById('task-edit'); d.open=!d.open; if(d.open) d.querySelector('input[name=title]').focus()">{{ t("task.edit") }}</button>{% endif %}
     <a class="btn to-side" href="#task-side">⚙ {{ t("task.to_side") }} ↓</a>
   </div>
 </div>
 
 <div class="task-layout">
 <div class="task-main">
+  {% if edit %}
   <details class="edit-main" id="task-edit">
     <summary hidden></summary>
     <form method="post" action="/t/{{ task.id }}/edit" enctype="multipart/form-data" class="stack edit-form">
@@ -34,8 +36,9 @@
       </div>
     </form>
   </details>
+  {% endif %}
 
-  {% if task.status == "review" %}
+  {% if task.status == "review" and can("review", project.id) %}
   <section class="review-box">
     <h3>{{ t("task.review") }}</h3>
     <p class="small muted">{{ t("task.review_hint") }}</p>
@@ -55,7 +58,7 @@
   <section class="qbox">
     <div class="small">{{ t("task.question_from") }} {{ m.author(q.asked_by) }} · {{ q.created_at|ago }}</div>
     <div class="md">{{ q.question|markdown }}</div>
-    {{ m.answer_form(q) }}
+    {% if can("answer", project.id) %}{{ m.answer_form(q) }}{% endif %}
   </section>
   {% endfor %}
 
@@ -66,11 +69,11 @@
   <section id="images">
     <h3>{{ t("task.images") }} {% if attachments %}<span class="muted small">{{ attachments|length }} · {{ attachments|map(attribute="size")|sum|filesize }}</span>{% endif %}</h3>
     {% if attachments %}<div class="gallery">{% for a in attachments %}
-      {{ m.task_file(a) }}{% endfor %}</div>{% endif %}
-    <form method="post" action="/t/{{ task.id }}/files" enctype="multipart/form-data" data-autosubmit autocomplete="off" class="stack">
+      {{ m.task_file(a, none, not edit) }}{% endfor %}</div>{% endif %}
+    {% if edit %}<form method="post" action="/t/{{ task.id }}/files" enctype="multipart/form-data" data-autosubmit autocomplete="off" class="stack">
       {{ m.filedrop() }}
       <button class="primary" data-upload-btn hidden>{{ t("task.upload") }}</button>
-    </form>
+    </form>{% endif %}
   </section>
 
   <section>
@@ -78,16 +81,16 @@
     <ul class="criteria">
       {% for c in criteria %}
       <li class="{% if c.done %}done{% endif %}">
-        <form method="post" action="/t/{{ task.id }}/criteria/{{ c.id }}/toggle" class="inline"><button class="chk">{% if c.done %}☑{% else %}☐{% endif %}</button></form>
+        {% if edit %}<form method="post" action="/t/{{ task.id }}/criteria/{{ c.id }}/toggle" class="inline"><button class="chk">{% if c.done %}☑{% else %}☐{% endif %}</button></form>{% else %}<span class="chk">{% if c.done %}☑{% else %}☐{% endif %}</span>{% endif %}
         <span>{{ c.text }}</span> <span class="muted small">#{{ c.id }}</span>
-        <form method="post" action="/t/{{ task.id }}/criteria/{{ c.id }}/delete" class="inline del" onsubmit="return confirm('{{ t("task.delete_criterion") }}')"><button class="link">✕</button></form>
+        {% if edit %}<form method="post" action="/t/{{ task.id }}/criteria/{{ c.id }}/delete" class="inline del" onsubmit="return confirm('{{ t("task.delete_criterion") }}')"><button class="link">✕</button></form>{% endif %}
       </li>
       {% endfor %}
     </ul>
-    <form method="post" action="/t/{{ task.id }}/criteria" class="row">
+    {% if edit %}<form method="post" action="/t/{{ task.id }}/criteria" class="row">
       <input name="text" placeholder="{{ t("task.add_criterion_ph") }}" class="grow">
       <button>{{ t("common.add") }}</button>
-    </form>
+    </form>{% endif %}
   </section>
 
   <section>
@@ -100,39 +103,39 @@
           <a class="muted" href="#e{{ e.id }}">{{ e.created_at|ago }}</a>
         </div>
         {% if e.body %}<div class="md">{{ e.body|markdown }}</div>{% endif %}
-        {% if item.files %}<div class="gallery">{% for a in item.files %}{{ m.task_file(a, e.id) }}{% endfor %}</div>{% endif %}
+        {% if item.files %}<div class="gallery">{% for a in item.files %}{{ m.task_file(a, e.id, not edit) }}{% endfor %}</div>{% endif %}
       </li>
     {% endfor %}
     </ol>
-    {% if loose %}<div class="gallery">{% for a in loose %}{{ m.task_file(a) }}{% endfor %}</div>{% endif %}
+    {% if loose %}<div class="gallery">{% for a in loose %}{{ m.task_file(a, none, not edit) }}{% endfor %}</div>{% endif %}
   </section>
 
-  <section>
+  {% if can("comment", project.id) %}<section>
     <form method="post" action="/t/{{ task.id }}/comment" enctype="multipart/form-data" data-comment class="stack">
       <textarea name="body" rows="3" placeholder="{{ t("task.comment_ph") }}"></textarea>
       {{ m.filedrop() }}
       <button class="primary">{{ t("task.add_comment") }}</button>
     </form>
-  </section>
+  </section>{% endif %}
 </div>
 
 <aside class="task-side" id="task-side">
-  <section>
+  {% if agents %}<section>
     <div class="row between"><h3>{{ t("sess.title") }}</h3>{{ m.start_form("/t/" ~ task.id ~ "/sessions", start) }}</div>
     {% if takers is not none %}<button type="button" class="give-btn" data-give="{{ task.id }}" data-title="{{ task.title }}">🤝 {{ t("give.button") }}</button>{{ m.give_dialog(takers) }}{% endif %}
     {{ m.sessions_list(sessions, task.id) }}
     <a class="small" href="{{ files_url }}">{{ t("sess.files") }}</a>
-  </section>
-  <section>
-    <form method="post" action="/t/{{ task.id }}/status" class="stack">
+  </section>{% endif %}
+  {% if edit or can("review", project.id) %}<section>
+    {% if edit %}<form method="post" action="/t/{{ task.id }}/status" class="stack">
       <label>{{ t("task.status") }}
       <select name="status" onchange="this.form.submit()">
         {% for s in statuses %}<option value="{{ s }}" {% if s == task.status %}selected{% endif %}>{{ s|status_label }}</option>{% endfor %}
       </select></label>
-    </form>
-    {% if task.status == "done" %}<form method="post" action="/t/{{ task.id }}/merge" class="merge-done" onsubmit="return confirm(this.dataset.ask)" data-ask="{{ t("merge.confirm") }}"><button title="{{ t("merge.hint") }}">🔀 {{ t("merge.button") }}</button></form>{% endif %}
-  </section>
-  <section>
+    </form>{% endif %}
+    {% if task.status == "done" and can("review", project.id) %}<form method="post" action="/t/{{ task.id }}/merge" class="merge-done" onsubmit="return confirm(this.dataset.ask)" data-ask="{{ t("merge.confirm") }}"><button title="{{ t("merge.hint") }}">🔀 {{ t("merge.button") }}</button></form>{% endif %}
+  </section>{% endif %}
+  {% if edit %}<section>
     <div class="small muted">{{ t("task.order") }}</div>
     <form method="post" action="/t/{{ task.id }}/shift" class="row shift">
       <button name="direction" value="top">{{ t("task.to_top") }}</button>
@@ -140,7 +143,7 @@
       <button name="direction" value="down">{{ t("task.down") }}</button>
       <button name="direction" value="bottom">{{ t("task.to_bottom") }}</button>
     </form>
-  </section>
+  </section>{% endif %}
   <dl class="meta">
     <dt>{{ t("common.priority") }}</dt><dd>{{ task.priority|prio }}</dd>
     <dt>{{ t("task.agent") }}</dt><dd>{% if task.assignee %}{{ m.author(task.assignee) }}<br><span class="muted small">{{ t("task.lease") }} {{ task.lease_until|ago }}</span>{% else %}<span class="muted">—</span>{% endif %}</dd>

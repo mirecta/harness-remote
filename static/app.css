@@ -812,3 +812,10 @@ a.att-ref:hover { border-color: var(--accent); }
 .claude-ver { margin: .4rem 0; display: flex; flex-wrap: wrap; gap: .4rem; align-items: center; }
 .claude-ver button { padding: .15rem .55rem; }
 .claude-update-log { flex-basis: 100%; white-space: pre-wrap; margin: .2rem 0 0; max-height: 8em; overflow: auto; }
+.perm-table { display: flex; flex-direction: column; gap: .35rem; }
+.perm-row { display: grid; grid-template-columns: minmax(8rem, 1fr) auto; gap: .3rem .6rem; align-items: center; padding: .45rem .6rem; border: 1px solid var(--line); border-radius: 8px; }
+.perm-row.off { opacity: .6; }
+.perm-row .perm-list { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: .15rem .8rem; }
+.perm-row .perm-role { padding: .15rem .3rem; }
+.perm-danger { color: var(--danger, #c0392b); }
+.nav-user { margin: 0 .3rem; }

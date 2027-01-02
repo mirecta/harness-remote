@@ -9,7 +9,7 @@
     <form method="post" class="stack wide-form">
       <div class="row">
         <select name="kind">{% for k in kinds %}<option value="{{ k }}">{{ k|kind_label }}</option>{% endfor %}</select>
-        {% if project %}<select name="scope"><option value="project">{{ t("mem.scope_project") }}</option><option value="global">{{ t("mem.scope_global") }}</option></select>{% endif %}
+        {% if project and is_owner() %}<select name="scope"><option value="project">{{ t("mem.scope_project") }}</option><option value="global">{{ t("mem.scope_global") }}</option></select>{% endif %}
       </div>
       <input name="title" placeholder="{{ t("mem.title_ph") }}" required>
       <textarea name="body" rows="8" placeholder="{{ t("mem.body_ph") }}"></textarea>

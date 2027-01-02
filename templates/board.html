@@ -9,15 +9,17 @@
     <div class="row small board-links">
       <span class="board-done">{{ done }}/{{ counted }} {{ t("common.done_of") }}</span>
       <div class="bar inline"><span style="width: {% if counted > 0 %}{{ (100 * done / counted)|int }}{% else %}0{% endif %}%"></span></div>
-      <a href="/p/{{ project.slug }}/memory"><span class="wide-only">{{ t("board.memory") }}</span><span class="phone-only">🧠 {{ t("board.memory_short") }}</span></a>
-      <a href="/activity?project={{ project.slug }}">{{ t("board.activity") }}</a>
+      {% if can("memory", project.id) %}<a href="/p/{{ project.slug }}/memory"><span class="wide-only">{{ t("board.memory") }}</span><span class="phone-only">🧠 {{ t("board.memory_short") }}</span></a>{% endif %}
+      {% if is_owner() %}<a href="/activity?project={{ project.slug }}">{{ t("board.activity") }}</a>{% endif %}
       {% if project.repo_url %}<a href="{{ project.repo_url }}" target="_blank">⎇ Repo</a>{% endif %}
-      <a href="/p/{{ project.slug }}/files">{{ t("sess.files") }}</a>
+      {% if can("agents", project.id) %}<a href="/p/{{ project.slug }}/files">{{ t("sess.files") }}</a>{% endif %}
     </div>
   </div>
   <div class="row board-acts">
+    {% if can("agents", project.id) or can("edit", project.id) %}
     <button type="button" class="more{% if project.autopilot %} on{% endif %}" aria-expanded="false" aria-label="{{ t("board.more") }}" title="{{ t("board.more") }}" onclick="this.setAttribute('aria-expanded', this.parentElement.classList.toggle('open'))">{% if project.autopilot %}🤖 {% endif %}⋯</button>
     <div class="board-tools">
+    {% if can("agents", project.id) %}
     <details class="pop right autopilot{% if project.autopilot %} on{% endif %}">
       <summary class="btn{% if project.autopilot %} primary{% endif %}">🤖 {{ t("auto.title") }}: {% if project.autopilot %}{{ t("auto.on") }} · {{ project.autopilot_max }}{% else %}{{ t("auto.off") }}{% endif %}</summary>
       <form method="post" action="/p/{{ project.slug }}/autopilot" class="pop-body stack wide-form">
@@ -31,7 +33,9 @@
         {% endif %}
       </form>
     </details>
-    <form method="post" action="/p/{{ project.slug }}/sort" class="inline" onsubmit="return confirm('{{ t("board.sort_confirm") }}')"><button>{{ t("board.sort_prio") }}</button></form>
+    {% endif %}
+    {% if can("edit", project.id) %}<form method="post" action="/p/{{ project.slug }}/sort" class="inline" onsubmit="return confirm('{{ t("board.sort_confirm") }}')"><button>{{ t("board.sort_prio") }}</button></form>{% endif %}
+    {% if is_owner() %}
     <details class="pop right"><summary class="btn">{{ t("mach.title") }}</summary>
       <div class="pop-body stack machines" data-slug="{{ project.slug }}" data-running="{{ t("mach.running") }}" data-done="{{ t("mach.done") }}" data-reload="{{ t("mach.reload") }}">
         <p class="muted small">{{ t("mach.hint") }}</p>
@@ -74,8 +78,11 @@
       </form>
       </div>
     </details>
+    {% endif %}
     </div>
-    {{ m.start_form("/p/" ~ project.slug ~ "/sessions", start) }}
+    {% endif %}
+    {% if can("agents", project.id) %}{{ m.start_form("/p/" ~ project.slug ~ "/sessions", start) }}{% endif %}
+    {% if can("create", project.id) %}
     <details class="pop right new-task"><summary class="btn primary">{{ t("board.new_task") }}</summary>
       <form method="post" action="/p/{{ project.slug }}/tasks" enctype="multipart/form-data" class="stack wide-form">
         <input name="title" placeholder="{{ t("board.title_ph") }}" required autofocus>
@@ -93,18 +100,20 @@
         <button class="primary">{{ t("board.create_task") }}</button>
       </form>
     </details>
+    {% endif %}
   </div>
 </div>
 
 {% if project.description %}<details class="desc"><summary class="muted small">{{ t("board.project_desc") }}</summary><div class="md">{{ project.description|markdown }}</div></details>{% endif %}
 
-<p class="muted small board-hint">{{ t("board.drag_hint") }}</p>
+{% set editable = can("edit", project.id) %}
+{% if editable %}<p class="muted small board-hint">{{ t("board.drag_hint") }}</p>{% endif %}
 <div class="board" data-board>
 {% for col in columns %}
   <div class="col col-{{ col.status }}" data-status="{{ col.status }}">
     <h3>{{ col.label }} <span class="count">{{ col.total }}</span></h3>
     <div class="col-cards">
-    {% for x in col.tasks %}{{ m.card(x, false, loop.index if col.status == "todo" else none, false, true) }}{% endfor %}
+    {% for x in col.tasks %}{{ m.card(x, false, loop.index if col.status == "todo" else none, not editable, can("agents", project.id)) }}{% endfor %}
     </div>
     {% if col.status == "done" and col.total > col.tasks|length %}<a class="small" href="?all_done=1">{{ t("board.show_all", n=col.total) }}</a>{% endif %}
   </div>
@@ -112,7 +121,7 @@
 </div>
 {% if cancelled %}<p class="muted small">{{ t("board.cancelled_hidden", n=cancelled) }}</p>{% endif %}
 
-{{ m.give_dialog(takers) }}
+{% if can("agents", project.id) %}{{ m.give_dialog(takers) }}{% endif %}
 
 {# Less important, so below the board and folded. #}
 <div class="board-extra">

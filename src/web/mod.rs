@@ -4,7 +4,7 @@ mod agent;
 mod rdp;
 mod storage;
 mod render;
-mod viewer;
+mod users;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -22,7 +22,7 @@ use serde_json::json;
 
 use crate::i18n::{self, t};
 use crate::model::*;
-use crate::store::{NewTask, Store, TaskPatch, HUMAN};
+use crate::store::{human, NewTask, Store, TaskPatch};
 
 #[derive(Clone)]
 pub struct App {
@@ -82,7 +82,7 @@ pub async fn serve(store: Store) -> anyhow::Result<()> {
         .route("/t/{id}/criteria/{cid}/toggle", post(criterion_toggle))
         .route("/t/{id}/criteria/{cid}/delete", post(criterion_delete))
         .route("/files/{id}", get(file))
-        .route("/files/{id}/view", get(|State(app): State<App>, Path(id): Path<i64>| async move { md_view(&app, id, false).await }))
+        .route("/files/{id}/view", get(|State(app): State<App>, Path(id): Path<i64>| async move { md_view(&app, id).await }))
         .route("/api/notifications", get(notifications))
         .route("/storage", get(storage::page))
         .route("/storage/tasks", post(storage::tasks))
@@ -93,11 +93,11 @@ pub async fn serve(store: Store) -> anyhow::Result<()> {
         .route("/settings/password", post(change_password))
         .route("/settings/tokens", post(create_token))
         .route("/settings/tokens/{id}/revoke", post(revoke_token))
-        .route("/settings/viewers", post(viewer::create))
-        .route("/settings/viewers/{id}", post(viewer::update))
-        .route("/settings/viewers/{id}/delete", post(viewer::delete))
+        .route("/settings/viewers", post(users::create))
+        .route("/settings/viewers/{id}", post(users::update))
+        .route("/settings/viewers/{id}/delete", post(users::delete))
         .route("/api/changes", get(changes))
-        .route("/api/attachments", get(|State(app): State<App>, Query(q): Query<HashMap<String, String>>| async move { attachments_info(&app, &q, None).await }))
+        .route("/api/attachments", get(|State(app): State<App>, Query(q): Query<HashMap<String, String>>| async move { attachments_info(&app, &q).await }))
         .route("/api/tasks/{id}/move", post(api_move))
         .route("/api/tasks/{id}/delete", post(api_delete))
         .route("/t/{id}/shift", post(task_shift))
@@ -281,17 +281,17 @@ async fn require_auth(State(app): State<App>, req: Request, next: Next) -> Respo
     let headers = req.headers();
     if let Some(tok) = cookie_token(headers) {
         if app.store.session_valid(&tok).await.unwrap_or(false) {
-            return next.run(req).await;
+            return users::scope(users::Me::owner(), next.run(req)).await;
         }
-        // Read-only users never get to the routes of the owner.
+        // Other users get only the routes their permissions allow (see users.rs).
         if let Ok(Some(v)) = app.store.session_viewer(&tok).await {
-            return viewer::handle(app, v, req).await;
+            return users::handle(app, v, req, next).await;
         }
     }
     if req.uri().path().starts_with("/api/") || req.uri().path().starts_with("/files/") {
         if let Some(tok) = bearer(headers) {
             if let Ok(Some(_)) = app.store.api_token_name(&tok).await {
-                return next.run(req).await;
+                return users::scope(users::Me::owner(), next.run(req)).await;
             }
         }
         if req.uri().path().starts_with("/api/") {
@@ -400,7 +400,7 @@ impl<S: Send + Sync> FromRequest<S> for Upload {
 async fn save_files(app: &App, task_id: i64, event_id: Option<i64>, files: &[(String, Vec<u8>)], caption: &str) -> anyhow::Result<Vec<Attachment>> {
     let mut out = Vec::new();
     for (name, data) in files {
-        out.push(app.store.save_attachment(task_id, event_id, name, data, caption, HUMAN).await?);
+        out.push(app.store.save_attachment(task_id, event_id, name, data, caption, &human()).await?);
     }
     Ok(out)
 }
@@ -417,13 +417,20 @@ fn lines(s: &str) -> Vec<String> {
 
 /// The bell in the header: open questions and tasks to review, as an HTML fragment.
 async fn notifications(State(app): State<App>) -> R {
-    let questions = app.store.open_questions().await?;
-    let review = app.store.tasks(None, &["review".into()]).await?;
+    let me = users::me();
+    // Only what this person can act on.
+    let ids: HashMap<String, i64> = app.store.projects(true).await?.into_iter().map(|p| (p.slug, p.id)).collect();
+    let can = |perm: &str, slug: &str| ids.get(slug).is_some_and(|id| me.can(perm, *id));
+    let mut questions = app.store.open_questions().await?;
+    questions.retain(|q| can("answer", &q.project_slug));
+    let mut review = app.store.tasks(None, &["review".into()]).await?;
+    review.retain(|t| me.can("review", t.project_id));
     let requests: Vec<_> = app
         .store
         .open_requests()
         .await?
         .into_iter()
+        .filter(|r| can("agents", &r.project_slug))
         .map(|r| {
             let ev: serde_json::Value = serde_json::from_str(&r.data).unwrap_or_default();
             let tool = &ev["toolCall"];
@@ -438,6 +445,10 @@ async fn notifications(State(app): State<App>) -> R {
 }
 
 async fn dashboard(State(app): State<App>) -> R {
+    let me = users::me();
+    if !me.owner {
+        return users::home(&app, &me).await;
+    }
     let s = &app.store;
     let projects = s.projects(true).await?;
     let active = s.tasks(None, &["in_progress".into()]).await?;
@@ -459,7 +470,7 @@ struct ProjectForm {
 }
 
 async fn create_project(State(app): State<App>, Form(f): Form<ProjectForm>) -> R {
-    let p = app.store.create_project(&f.slug, &f.name, &f.description, &f.repo_url, HUMAN).await?;
+    let p = app.store.create_project(&f.slug, &f.name, &f.description, &f.repo_url, &human()).await?;
     back(format!("/p/{}", p.slug))
 }
 
@@ -516,13 +527,17 @@ async fn board(State(app): State<App>, Path(slug): Path<String>, Query(q): Query
     let cancelled = tasks.iter().filter(|t| t.status == "cancelled").count();
     let handoffs = s.handoffs(project.id, 1).await?;
     let open: Vec<&TaskListItem> = tasks.iter().filter(|t| t.status != "done" && t.status != "cancelled").collect();
-    let sessions = s.agent_sessions(Some(project.id), None, 8).await?;
-    let start = agent::start_form_ctx(&app, &project.slug, None).await?;
-    let machines = machines_ctx(&app, &project).await?;
-    let takers = app.hub.takers(project.id).await?;
+    // Agents, machines and handoffs only for whom may work with agents here.
+    let me = users::me();
+    let agents = me.can("agents", project.id);
+    let sessions = if agents { s.agent_sessions(Some(project.id), None, 8).await? } else { vec![] };
+    let start = if agents { agent::start_form_ctx(&app, &project.slug, None).await? } else { json!({"workers": []}) };
+    let machines = if me.owner { machines_ctx(&app, &project).await? } else { vec![] };
+    let takers = if agents { app.hub.takers(project.id).await? } else { Default::default() };
+    let handoff = if agents { handoffs.into_iter().next() } else { None };
     app.page(
         "board.html",
-        context! { project, columns, cancelled, handoff => handoffs.into_iter().next(), open_tasks => open, done, counted, all_done => q.all_done.is_some(),
+        context! { project, columns, cancelled, handoff, open_tasks => open, done, counted, all_done => q.all_done.is_some(),
                    sessions, start, machines, takers },
     )
 }
@@ -573,7 +588,7 @@ async fn machine_add(State(app): State<App>, Path(slug): Path<String>, Json(b): 
         let res = a.hub.request(&b.worker, "project.add", params, std::time::Duration::from_secs(30 * 60)).await;
         let job = match res {
             Ok(v) => {
-                let _ = a.store.event(Some(project.id), None, "comment", crate::store::HUMAN,
+                let _ = a.store.event(Some(project.id), None, "comment", &crate::store::human(),
                     &format!("{} {}: {}", t("mach.added_event"), b.worker, v["root"].as_str().unwrap_or(&b.path)), json!({})).await;
                 json!({"state": "ok", "output": v["output"]})
             }
@@ -604,11 +619,11 @@ async fn create_task(State(app): State<App>, Path(slug): Path<String>, up: Uploa
                 criteria: lines(&up.get("criteria")),
                 depends_on: parse_ids(&up.get("depends_on")),
             },
-            HUMAN,
+            &human(),
         )
         .await?;
     if !up.files.is_empty() {
-        let ev = s.event(Some(project.id), Some(task.id), "comment", HUMAN, &t("task.files_for_task"), json!({})).await?;
+        let ev = s.event(Some(project.id), Some(task.id), "comment", &human(), &t("task.files_for_task"), json!({})).await?;
         save_files(&app, task.id, Some(ev), &up.files, "").await?;
     }
     back(format!("/p/{}", project.slug))
@@ -620,14 +635,35 @@ async fn task_page(State(app): State<App>, Path(id): Path<i64>) -> R {
     let task = s.task(id).await?;
     let project = s.project_by_id(task.project_id).await?;
     let criteria = s.criteria(id).await?;
-    let deps = s.deps(id).await?;
-    let blocks = s.dependents(id).await?;
+    let me = users::me();
+    let agents = me.can("agents", project.id);
+    // Links to tasks of other projects would give away their names.
+    let mut deps = s.deps(id).await?;
+    let mut blocks = s.dependents(id).await?;
+    if !me.owner {
+        let readable: std::collections::HashSet<i64> = s.projects(true).await?.into_iter().filter(|p| me.reads(p.id)).map(|p| p.id).collect();
+        let mut keep = Vec::new();
+        for d in deps {
+            if readable.contains(&s.task(d.id).await?.project_id) {
+                keep.push(d);
+            }
+        }
+        deps = keep;
+        let mut keep = Vec::new();
+        for d in blocks {
+            if readable.contains(&s.task(d.id).await?.project_id) {
+                keep.push(d);
+            }
+        }
+        blocks = keep;
+    }
     let questions = s.task_questions(id).await?;
     let attachments = s.attachments(id).await?;
     let events = s.task_events(id).await?;
     // Attachments grouped under the timeline event they were posted with.
     let timeline: Vec<_> = events
         .iter()
+        .filter(|e| agents || users::shown(e))
         .map(|e| {
             let files: Vec<&Attachment> = attachments.iter().filter(|a| a.event_id == Some(e.id)).collect();
             json!({"event": e, "files": files})
@@ -636,10 +672,10 @@ async fn task_page(State(app): State<App>, Path(id): Path<i64>) -> R {
     let loose: Vec<&Attachment> = attachments.iter().filter(|a| a.event_id.is_none()).collect();
     let open_questions: Vec<&Question> = questions.iter().filter(|q| q.answer.is_none()).collect();
     let done_criteria = criteria.iter().filter(|c| c.done).count();
-    let sessions = s.agent_sessions(None, Some(id), 10).await?;
-    let start = agent::start_form_ctx(&app, &project.slug, Some(&task)).await?;
+    let sessions = if agents { s.agent_sessions(None, Some(id), 10).await? } else { vec![] };
+    let start = if agents { agent::start_form_ctx(&app, &project.slug, Some(&task)).await? } else { json!({"workers": []}) };
     let files_url = agent::files_url(&project.slug, &sessions);
-    let takers = if task.is_free() { Some(app.hub.takers(project.id).await?) } else { None };
+    let takers = if task.is_free() && agents { Some(app.hub.takers(project.id).await?) } else { None };
     app.page(
         "task.html",
         context! { task, project, criteria, done_criteria, deps, blocks, open_questions, attachments, timeline, loose,
@@ -654,14 +690,15 @@ async fn task_comment(State(app): State<App>, Path(id): Path<i64>, up: Upload) -
     if body.trim().is_empty() && up.files.is_empty() {
         return back(format!("/t/{id}"));
     }
-    let ev = s.event(Some(task.project_id), Some(id), "comment", HUMAN, &body, json!({})).await?;
+    let ev = s.event(Some(task.project_id), Some(id), "comment", &human(), &body, json!({})).await?;
     save_files(&app, id, Some(ev), &up.files, "").await?;
     let mut note = body.trim().to_string();
     if !up.files.is_empty() {
         note.push_str(&format!("\n({} file(s) attached to the comment: see get_task / view_attachment)", up.files.len()));
     }
     let hub = app.hub.clone();
-    tokio::spawn(async move { hub.on_task_comment(&task, "human", &note).await });
+    let who = human();
+    tokio::spawn(async move { hub.on_task_comment(&task, &who, &note).await });
     back(format!("/t/{id}#e{ev}"))
 }
 
@@ -671,7 +708,7 @@ async fn task_files(State(app): State<App>, Path(id): Path<i64>, up: Upload) -> 
     if up.files.is_empty() {
         return back(format!("/t/{id}#images"));
     }
-    let ev = app.store.event(Some(task.project_id), Some(id), "comment", HUMAN, &t("task.files_added"), json!({})).await?;
+    let ev = app.store.event(Some(task.project_id), Some(id), "comment", &human(), &t("task.files_added"), json!({})).await?;
     save_files(&app, id, Some(ev), &up.files, "").await?;
     back(format!("/t/{id}#images"))
 }
@@ -687,7 +724,7 @@ async fn autopilot_set(State(app): State<App>, Path(slug): Path<String>, Form(f)
     let on = f.on.is_some();
     app.store.set_autopilot(p.id, on, f.max.unwrap_or(p.autopilot_max)).await?;
     let text = if on { format!("{} (max {})", t("auto.on_event"), f.max.unwrap_or(p.autopilot_max)) } else { t("auto.off_event") };
-    app.store.event(Some(p.id), None, "comment", HUMAN, &text, json!({"autopilot": on})).await?;
+    app.store.event(Some(p.id), None, "comment", &human(), &text, json!({"autopilot": on})).await?;
     if on {
         app.hub.autopilot_kick();
     }
@@ -695,13 +732,13 @@ async fn autopilot_set(State(app): State<App>, Path(slug): Path<String>, Form(f)
 }
 
 async fn task_delete(State(app): State<App>, Path(id): Path<i64>) -> R {
-    let task = app.store.delete_task(id, HUMAN).await?;
+    let task = app.store.delete_task(id, &human()).await?;
     let project = app.store.project_by_id(task.project_id).await?;
     back(format!("/p/{}", project.slug))
 }
 
 async fn task_file_delete(State(app): State<App>, Path((id, aid)): Path<(i64, i64)>, Query(q): Query<HashMap<String, String>>) -> R {
-    app.store.delete_attachment(id, aid, HUMAN).await?;
+    app.store.delete_attachment(id, aid, &human()).await?;
     // Deleted in the timeline: stay at that entry.
     let at = q.get("event").and_then(|e| e.parse::<i64>().ok()).map_or("images".to_string(), |e| format!("e{e}"));
     back(format!("/t/{id}#{at}"))
@@ -716,7 +753,7 @@ struct StatusForm {
 
 async fn task_status(State(app): State<App>, Path(id): Path<i64>, Form(f): Form<StatusForm>) -> R {
     let was = app.store.task(id).await?.status;
-    app.store.set_status(id, &f.status, HUMAN, &f.note).await?;
+    app.store.set_status(id, &f.status, &human(), &f.note).await?;
     if was == "review" && f.status == "done" {
         app.hub.merge_approved(id).await?;
     }
@@ -791,12 +828,12 @@ async fn task_edit(State(app): State<App>, Path(id): Path<i64>, up: Upload) -> R
             add_depends_on: want.iter().filter(|d| !cur_deps.contains(d)).copied().collect(),
             remove_depends_on: cur_deps.iter().filter(|d| !want.contains(d)).copied().collect(),
         },
-        HUMAN,
+        &human(),
     )
     .await?;
     if !up.files.is_empty() {
         let task = s.task(id).await?;
-        let ev = s.event(Some(task.project_id), Some(id), "comment", HUMAN, &t("task.files_added"), json!({})).await?;
+        let ev = s.event(Some(task.project_id), Some(id), "comment", &human(), &t("task.files_added"), json!({})).await?;
         save_files(&app, id, Some(ev), &up.files, "").await?;
     }
     back(format!("/t/{id}"))
@@ -816,7 +853,7 @@ async fn criterion_add(State(app): State<App>, Path(id): Path<i64>, Form(f): For
 
 async fn criterion_toggle(State(app): State<App>, Path((id, cid)): Path<(i64, i64)>) -> R {
     let c = app.store.criteria(id).await?.into_iter().find(|c| c.id == cid).ok_or_else(|| anyhow::anyhow!("no such criterion"))?;
-    app.store.set_criterion(id, cid, !c.done, HUMAN).await?;
+    app.store.set_criterion(id, cid, !c.done, &human()).await?;
     back(format!("/t/{id}"))
 }
 
@@ -880,15 +917,16 @@ async fn file(State(app): State<App>, Path(id): Path<i64>, Query(q): Query<HashM
 }
 
 /// Names and sizes of attachments an agent refers to ("príloha #1234"): `?ids=1,2,3`.
-/// `viewer`: only attachments of tasks in these projects.
-pub(crate) async fn attachments_info(app: &App, q: &HashMap<String, String>, viewer: Option<&[i64]>) -> R {
+/// Users get only attachments of tasks in their projects.
+pub(crate) async fn attachments_info(app: &App, q: &HashMap<String, String>) -> R {
+    let me = users::me();
     let mut out = Vec::new();
     for id in q.get("ids").map(String::as_str).unwrap_or("").split(',').filter_map(|s| s.trim().parse::<i64>().ok()).take(50) {
         let Ok(a) = app.store.attachment(id).await else { continue };
-        if let Some(projects) = viewer {
+        if !me.owner {
             let Some(t) = a.task_id else { continue };
             match app.store.task(t).await {
-                Ok(t) if projects.contains(&t.project_id) => {}
+                Ok(t) if me.reads(t.project_id) => {}
                 _ => continue,
             }
         }
@@ -904,7 +942,7 @@ pub(crate) fn is_markdown(a: &crate::model::Attachment) -> bool {
 }
 
 /// A Markdown attachment rendered (with Mermaid diagrams); pictures it names by file name come from the same task.
-pub(crate) async fn md_view(app: &App, id: i64, viewer: bool) -> R {
+pub(crate) async fn md_view(app: &App, id: i64) -> R {
     let a = app.store.attachment(id).await?;
     if !is_markdown(&a) || a.size > 5 * 1024 * 1024 {
         return Ok(Redirect::to(&format!("/files/{id}")).into_response());
@@ -916,7 +954,7 @@ pub(crate) async fn md_view(app: &App, id: i64, viewer: bool) -> R {
     };
     let files: std::collections::HashMap<String, i64> = files.iter().map(|f| (f.filename.clone(), f.id)).collect();
     let data = serde_json::json!({"text": text, "files": files}).to_string().replace("</", "<\\/");
-    app.page("md_view.html", context! { a, task, data, base => if viewer { "viewer_base.html" } else { "base.html" } })
+    app.page("md_view.html", context! { a, task, data })
 }
 
 /// Serves the cached preview of an image, making it first. None = use the original.
@@ -1004,6 +1042,10 @@ async fn memory_page(app: &App, project: Option<Project>, q: MemoryQuery) -> R {
     if q.inactive.is_none() {
         items.retain(|m| m.status == "active");
     }
+    // Users see the project's own memory, not the global one (it is about all projects).
+    if !users::me().owner {
+        items.retain(|m| m.project_id.is_some() && m.project_id == pid);
+    }
     app.page(
         "memory.html",
         context! { project, items, q => query, kind, inactive => q.inactive.is_some(), kinds => MEMORY_KINDS },
@@ -1037,15 +1079,22 @@ struct MemoryForm {
 
 async fn add_project_memory(State(app): State<App>, Path(slug): Path<String>, Form(f): Form<MemoryForm>) -> R {
     let p = app.store.project(&slug).await?;
-    let pid = if f.scope.as_deref() == Some("global") { None } else { Some(p.id) };
-    let sup = f.supersedes.as_deref().and_then(|s| s.trim().trim_start_matches('#').parse().ok());
-    app.store.add_memory(pid, &f.kind, &f.title, &f.body, &f.tags, HUMAN, sup).await?;
+    let owner = users::me().owner;
+    let pid = if f.scope.as_deref() == Some("global") && owner { None } else { Some(p.id) };
+    let mut sup: Option<i64> = f.supersedes.as_deref().and_then(|s| s.trim().trim_start_matches('#').parse().ok());
+    // A user may replace only memory of this project.
+    if let (false, Some(id)) = (owner, sup) {
+        if app.store.memory(id).await.ok().and_then(|m| m.project_id) != Some(p.id) {
+            sup = None;
+        }
+    }
+    app.store.add_memory(pid, &f.kind, &f.title, &f.body, &f.tags, &human(), sup).await?;
     back(format!("/p/{slug}/memory"))
 }
 
 async fn add_global_memory(State(app): State<App>, Form(f): Form<MemoryForm>) -> R {
     let sup = f.supersedes.as_deref().and_then(|s| s.trim().trim_start_matches('#').parse().ok());
-    app.store.add_memory(None, &f.kind, &f.title, &f.body, &f.tags, HUMAN, sup).await?;
+    app.store.add_memory(None, &f.kind, &f.title, &f.body, &f.tags, &human(), sup).await?;
     back("/memory")
 }
 
@@ -1059,12 +1108,12 @@ async fn memory_edit(State(app): State<App>, Path(id): Path<i64>) -> R {
 }
 
 async fn memory_save(State(app): State<App>, Path(id): Path<i64>, Form(f): Form<MemoryForm>) -> R {
-    let m = app.store.update_memory(id, &f.title, &f.body, &f.tags, f.status.as_deref().unwrap_or("active"), HUMAN).await?;
+    let m = app.store.update_memory(id, &f.title, &f.body, &f.tags, f.status.as_deref().unwrap_or("active"), &human()).await?;
     memory_list(&app, &m).await
 }
 
 async fn memory_delete(State(app): State<App>, Path(id): Path<i64>) -> R {
-    let m = app.store.delete_memory(id, HUMAN).await?;
+    let m = app.store.delete_memory(id, &human()).await?;
     memory_list(&app, &m).await
 }
 
@@ -1107,7 +1156,7 @@ pub(crate) async fn settings_render(app: &App, new_token: &str, totp_error: Opti
     let (totp_secret, totp_qr) = pending.map(|(s, _, q)| (s, q)).unwrap_or_default();
     app.page(
         "settings.html",
-        context! { tokens, viewers, projects, ssh => cfg.ssh_command, base_url => cfg.base_url, new_token,
+        context! { tokens, viewers, projects, perms => users::PERMS, roles => users::ROLES, ssh => cfg.ssh_command, base_url => cfg.base_url, new_token,
                    ntfy => cfg.notify.ntfy_url.is_some(), telegram => cfg.notify.telegram_bot_token.is_some(),
                    totp_on, totp_secret, totp_qr, totp_error },
     )
@@ -1152,7 +1201,7 @@ struct MoveBody {
 /// Drag & drop on the board.
 async fn api_move(State(app): State<App>, Path(id): Path<i64>, Json(b): Json<MoveBody>) -> R {
     let was = app.store.task(id).await?.status;
-    let t = app.store.move_task(id, b.status.as_deref(), b.before, HUMAN).await?;
+    let t = app.store.move_task(id, b.status.as_deref(), b.before, &human()).await?;
     if was == "review" && t.status == "done" {
         app.hub.merge_approved(id).await?;
     }
@@ -1161,7 +1210,7 @@ async fn api_move(State(app): State<App>, Path(id): Path<i64>, Json(b): Json<Mov
 
 /// ✕ on a finished card of the board.
 async fn api_delete(State(app): State<App>, Path(id): Path<i64>) -> R {
-    if !app.store.delete_finished_task(id, HUMAN).await? {
+    if !app.store.delete_finished_task(id, &human()).await? {
         return Err(anyhow::anyhow!(t("err.delete_busy")).into());
     }
     Ok(Json(json!({"deleted": id})).into_response())
@@ -1173,7 +1222,7 @@ struct ShiftForm {
 }
 
 async fn task_shift(State(app): State<App>, Path(id): Path<i64>, Form(f): Form<ShiftForm>) -> R {
-    app.store.shift_task(id, &f.direction, HUMAN).await?;
+    app.store.shift_task(id, &f.direction, &human()).await?;
     back(format!("/t/{id}"))
 }
 
@@ -1190,7 +1239,28 @@ struct ChangesQuery {
 }
 
 async fn changes(State(app): State<App>, Query(q): Query<ChangesQuery>) -> R {
-    Ok(Json(json!({"last": app.store.change_marker(q.task, q.project.as_deref()).await?})).into_response())
+    let me = users::me();
+    if me.owner {
+        return Ok(Json(json!({"last": app.store.change_marker(q.task, q.project.as_deref()).await?})).into_response());
+    }
+    // Markers are hashed for users: they contain ids of agent sessions.
+    let mut mark = String::new();
+    if let Some(id) = q.task {
+        if !me.reads(app.store.task(id).await?.project_id) {
+            return Ok(users::denied(&app));
+        }
+        mark = app.store.change_marker(Some(id), None).await?;
+    } else if let Some(slug) = q.project {
+        if !me.reads(app.store.project(&slug).await?.id) {
+            return Ok(users::denied(&app));
+        }
+        mark = app.store.change_marker(None, Some(&slug)).await?;
+    } else {
+        for p in app.store.projects(true).await?.iter().filter(|p| me.reads(p.id)) {
+            mark += &app.store.change_marker(None, Some(&p.slug)).await?;
+        }
+    }
+    Ok(Json(json!({"last": crate::store::sha256_hex(&mark)})).into_response())
 }
 
 /// POST /api/tasks/{id}/attachments  (multipart: file(s), caption, author)
@@ -1198,8 +1268,8 @@ async fn api_upload(State(app): State<App>, Path(id): Path<i64>, headers: Header
     let s = &app.store;
     let task = s.task(id).await?;
     let author = match bearer(&headers) {
-        Some(t) => s.api_token_name(&t).await?.unwrap_or_else(|| HUMAN.into()),
-        None => HUMAN.into(),
+        Some(t) => s.api_token_name(&t).await?.unwrap_or_else(|| human()),
+        None => human(),
     };
     let author = if up.get("author").is_empty() { author } else { up.get("author") };
     let caption = up.get("caption");

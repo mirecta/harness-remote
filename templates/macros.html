@@ -1,6 +1,6 @@
-{# `viewer`: shown to a read-only user, for whom "human" is the owner #}
+{# "human" = the owner, "human:<name>" = another user #}
 {% macro author(a, viewer=false) -%}
-{%- if a == "human" -%}<span class="who human"><span class="avatar human">👤</span>{% if viewer %}{{ t("view.owner") }}{% else %}{{ t("common.you") }}{% endif %}</span>
+{%- if a == "human" or a is startingwith("human:") -%}<span class="who human"><span class="avatar human">👤</span>{% if a == actor() %}{{ t("common.you") }}{% elif a == "human" %}{{ t("view.owner") }}{% else %}{{ a[6:] }}{% endif %}</span>
 {%- elif a == "system" -%}<span class="who system"><span class="avatar system">⚙</span>{{ t("common.system") }}</span>
 {%- else -%}<span class="who agent" title="agent {{ a }}"><span class="avatar" style="--h: {{ a|hue }}">{{ a|initials }}</span>{{ a }}</span>{%- endif -%}
 {%- endmacro %}

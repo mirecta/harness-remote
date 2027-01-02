@@ -17,6 +17,7 @@ use serde_json::{json, Value};
 use tokio_stream::wrappers::BroadcastStream;
 
 use super::{back, App, Upload, R};
+use crate::store::human;
 use crate::hub::default_prompt;
 use crate::i18n::t;
 use crate::worker::worktree_task;
@@ -42,7 +43,7 @@ pub async fn start_task_session(State(app): State<App>, Path(id): Path<i64>, For
     let task = app.store.task(id).await?;
     let project = app.store.project_by_id(task.project_id).await?;
     let mode = if f.mode.is_empty() { "default" } else { &f.mode };
-    let s = app.hub.start_session(&f.worker, &project.slug, Some(&task), mode, &f.model, f.worktree.is_some().then_some(task.id), &f.prompt, false, "agent", "human").await?;
+    let s = app.hub.start_session(&f.worker, &project.slug, Some(&task), mode, &f.model, f.worktree.is_some().then_some(task.id), &f.prompt, false, "agent", &human()).await?;
     back(format!("/s/{}", s.id))
 }
 
@@ -66,7 +67,7 @@ pub async fn start_project_session(State(app): State<App>, Path(slug): Path<Stri
     } else {
         ("agent", f.prompt.clone())
     };
-    let s = app.hub.start_session(&f.worker, &slug, None, mode, &f.model, None, &prompt, false, role, "human").await?;
+    let s = app.hub.start_session(&f.worker, &slug, None, mode, &f.model, None, &prompt, false, role, &human()).await?;
     back(format!("/s/{}", s.id))
 }
 
@@ -291,7 +292,7 @@ pub async fn session_action(State(app): State<App>, Path((id, action)): Path<(St
     }
     if action == "inbox" {
         let text = body["text"].as_str().filter(|t| !t.trim().is_empty()).ok_or_else(|| anyhow::anyhow!("empty message"))?;
-        let r = app.hub.send_to_session(&id, "human", text, body["interrupt"].as_bool().unwrap_or(false)).await?;
+        let r = app.hub.send_to_session(&id, &human(), text, body["interrupt"].as_bool().unwrap_or(false)).await?;
         return Ok(Json(r).into_response());
     }
     if action == "inbox_delete" {
@@ -330,7 +331,7 @@ pub async fn session_action(State(app): State<App>, Path((id, action)): Path<(St
         let model = body["model"].as_str().unwrap_or("");
         let new = app
             .hub
-            .start_session(&s.worker, &project.slug, task.as_ref(), mode, model, worktree, &prompt, false, &s.role, "human")
+            .start_session(&s.worker, &project.slug, task.as_ref(), mode, model, worktree, &prompt, false, &s.role, &human())
             .await?;
         return Ok(Json(json!({"id": new.id})).into_response());
     }
@@ -477,8 +478,8 @@ pub async fn ws_attach(State(app): State<App>, Path((worker, slug)): Path<(Strin
     let data = base64::engine::general_purpose::STANDARD.decode(v["data"].as_str().unwrap_or(""))?;
     let name = std::path::Path::new(&b.path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into());
     let body = if b.caption.is_empty() { format!("`{}`", b.path) } else { b.caption.clone() };
-    let ev = app.store.event(Some(task.project_id), Some(task.id), "comment", crate::store::HUMAN, &body, json!({})).await?;
-    let a = app.store.save_attachment(task.id, Some(ev), &name, &data, &b.caption, crate::store::HUMAN).await?;
+    let ev = app.store.event(Some(task.project_id), Some(task.id), "comment", &crate::store::human(), &body, json!({})).await?;
+    let a = app.store.save_attachment(task.id, Some(ev), &name, &data, &b.caption, &crate::store::human()).await?;
     Ok(Json(json!({"attachment": a.id})).into_response())
 }
 

@@ -132,6 +132,8 @@ pub struct Viewer {
     pub id: i64,
     pub name: String,
     pub projects: Vec<i64>,
+    /// Permissions per project (read is implied for every project listed).
+    pub perms: std::collections::HashMap<i64, Vec<String>>,
 }
 
 /// Event row with project/task names for the activity feed.
@@ -159,6 +161,8 @@ pub struct Attachment {
     pub caption: String,
     pub author: String,
     pub created_at: String,
+    /// Image sent in an agent chat (then task_id is NULL).
+    pub session_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, sqlx::FromRow)]

@@ -713,8 +713,10 @@
             try { await postJSON(`/api/sessions/${SID}/inbox_delete`, { id: ev.id }); }
             catch (e) { del.disabled = false; alert(e.message); }
           } }, "✕");
-          const el = h("div", { class: "msg user inbox" + (ev.author === "human" ? "" : " from-other") },
-            h("div", { class: "who-line" }, "📨 " + (ev.author === "human" ? T("ws.you") : ev.author) + (ev.interrupt ? " · ⏹" : ""), " ", state, del),
+          const mine = ev.author === (window.ME || "human");
+          const who = mine ? T("ws.you") : String(ev.author || "").replace(/^human:/, "👤 ");
+          const el = h("div", { class: "msg user inbox" + (mine ? "" : " from-other") },
+            h("div", { class: "who-line" }, "📨 " + who + (ev.interrupt ? " · ⏹" : ""), " ", state, del),
             bubble(ev.text));
           inboxEls.set(ev.id, { el, state, del });
           add(el);

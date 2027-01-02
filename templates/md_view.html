@@ -1,4 +1,4 @@
-{% extends base %}
+{% extends "base.html" %}
 {% block title %}{{ a.filename }} · harnessr{% endblock %}
 {% block content %}
 <div class="crumbs small">{% if task %}<a href="/t/{{ task.id }}">← #{{ task.id }} {{ task.title }}</a>{% endif %}</div>

@@ -26,7 +26,7 @@ pub fn environment(cfg: &Config) -> Environment<'static> {
         "mfa.html",
         "feed.html",
         "workspace.html",
-        "viewer_base.html", "viewer_home.html", "viewer_board.html", "viewer_task.html", "viewer_denied.html", "md_view.html"
+        "user_home.html", "denied.html", "md_view.html"
     );
     env.add_global("base_url", cfg.base_url.clone());
     env.add_global("asset_v", super::asset_version());
@@ -40,6 +40,10 @@ pub fn environment(cfg: &Config) -> Environment<'static> {
         Ok(out)
     });
     env.add_function("lang", || i18n::current().to_string());
+    // The person viewing: owner or a user with permissions per project (see users.rs).
+    env.add_function("is_owner", || super::users::me().owner);
+    env.add_function("can", |perm: String, project: i64| super::users::me().can(&perm, project));
+    env.add_function("actor", || super::users::me().actor());
     env.add_global("langs", Value::from_serialize(i18n::LANGS));
     env.add_filter("markdown", |s: String| Value::from_safe_string(markdown(&s)));
     env.add_filter("truncate", |s: String, n: Option<usize>| {
@@ -64,7 +68,7 @@ pub fn environment(cfg: &Config) -> Environment<'static> {
         };
         txt.to_uppercase()
     });
-    env.add_filter("is_agent", |s: String| s != "human" && s != "system");
+    env.add_filter("is_agent", |s: String| s != "human" && !s.starts_with("human:") && s != "system");
     env.add_filter("fromjson", |s: String| serde_json::from_str::<serde_json::Value>(&s).map(Value::from_serialize).unwrap_or(Value::UNDEFINED));
     env
 }
