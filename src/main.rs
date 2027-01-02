@@ -7,6 +7,7 @@ mod images;
 mod mcp;
 mod model;
 mod notify;
+mod selfupdate;
 mod store;
 mod web;
 mod worker;
@@ -112,6 +113,9 @@ enum Cmd {
     Worker(worker::WorkerArgs),
     /// (server side) Pipe stdin/stdout to the worker socket; workers run it over SSH.
     WorkerLink,
+    /// The server's binary on stdout (workers update themselves with it).
+    #[command(hide = true)]
+    WorkerBinary,
     /// Claude Code hook for agent sessions a worker runs: hands over messages waiting for the agent.
     #[command(hide = true)]
     InboxHook {
@@ -270,6 +274,7 @@ async fn main() -> Result<()> {
 
     match cli.cmd {
         Cmd::Serve => web::serve(store).await?,
+        Cmd::WorkerBinary => selfupdate::send_binary()?,
         Cmd::WorkerLink => {
             // Exit right away: a blocking stdin read would keep the runtime alive after the server hung up.
             let r = hub::link(&hub::Hub::socket_path(&store)).await;

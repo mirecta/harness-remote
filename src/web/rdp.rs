@@ -124,7 +124,8 @@ pub async fn desktops_page(State(app): State<App>, headers: HeaderMap) -> R {
     }
     let totp_on = app.store.totp_enabled().await?;
     let unlocked = mfa_ok(&app, &headers).await;
-    app.page("desktops.html", context! { workers, totp_on, unlocked })
+    let server_version = crate::selfupdate::build_label();
+    app.page("desktops.html", context! { workers, totp_on, unlocked, server_version })
 }
 
 pub async fn desktop_page(State(app): State<App>, Path(worker): Path<String>, headers: HeaderMap) -> R {

@@ -269,6 +269,8 @@ const TABLE: &[(&str, &str, &str, &str)] = &[
     ("acct.totp_off", "Two-factor is off.", "Dvojfaktor je vypnutý.", "Dvoufázové ověření je vypnuté."),
     ("acct.totp_required", "Two-factor is required for everyone, it cannot be turned off.", "Dvojfaktor je povinný pre všetkých, nedá sa vypnúť.", "Dvoufázové ověření je povinné pro všechny, nejde vypnout."),
     ("acct.pw_changed", "Password changed; your other sessions were logged out.", "Heslo zmenené; ostatné prihlásenia boli odhlásené.", "Heslo změněno; ostatní přihlášení byla odhlášena."),
+    ("upd.old", "older than the server, updates itself", "staršia ako server, aktualizuje sa", "starší než server, aktualizuje se"),
+    ("upd.hint", "The worker downloads the server's build and restarts once no agent is working. Very old workers need install-worker.sh once.", "Worker si stiahne verziu zo servera a reštartuje sa, keď nepracuje žiadny agent. Veľmi staré workery treba raz nainštalovať cez install-worker.sh.", "Worker si stáhne verzi ze serveru a restartuje se, když nepracuje žádný agent. Velmi staré workery je třeba jednou nainstalovat přes install-worker.sh."),
     ("view.none", "no projects", "žiadne projekty", "žádné projekty"),
     ("view.projects", "Projects and what they may do there:", "Projekty a čo v nich smie:", "Projekty a co v nich smí:"),
     ("view.add", "Add user", "Pridať používateľa", "Přidat uživatele"),

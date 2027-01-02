@@ -43,6 +43,7 @@ struct FileConfig {
     model: Option<String>,
     rdp_port: Option<u16>,
     claude_update: Option<bool>,
+    self_update: Option<bool>,
     #[serde(default)]
     projects: HashMap<String, ProjectEntry>,
 }
@@ -76,6 +77,8 @@ struct Config {
     rdp_port: Option<u16>,
     /// Keep the native Claude Code up to date (`claude update` every few hours).
     claude_update: bool,
+    /// Take newer harnessr builds from the server.
+    self_update: bool,
     projects: HashMap<String, Project>,
 }
 
@@ -87,6 +90,7 @@ const EXAMPLE: &str = r#"# ~/.config/harnessr/worker.toml
 # worktrees = "~/harnessr-worktrees"  # git worktrees for task branches
 # model = "default"                  # default model for new sessions (default, opus, sonnet, haiku, fable, …)
 # rdp_port = 3390                    # remote desktop in the web UI (default: detect 3390, then 3389; 0 = off)
+# self_update = true                 # install newer harnessr builds from the server (restarts when no agent works)
 # claude_update = true               # run `claude update` every 6 hours (new models); false = leave Claude Code alone
 
 [projects]
@@ -256,6 +260,7 @@ fn load_config(path: &Path) -> Result<Config> {
         model: f.model.filter(|m| !m.is_empty()).unwrap_or_else(|| "default".into()),
         rdp_port: f.rdp_port,
         claude_update: f.claude_update.unwrap_or(true),
+        self_update: f.self_update.unwrap_or(true),
         projects: load_projects(path)?,
     })
 }
@@ -346,7 +351,7 @@ async fn connect(state: &Arc<State>, out_rx: &Arc<tokio::sync::Mutex<mpsc::Unbou
     let sessions: Vec<String> = state.sessions.lock().unwrap().keys().cloned().collect();
     let projects = projects_json(state);
     let rdp = rdp_port(&state.cfg).await;
-    let hello = json!({"type": "hello", "name": state.cfg.name, "hostname": hostname(), "version": env!("CARGO_PKG_VERSION"), "projects": projects, "sessions": sessions, "rdp": rdp, "home": home(), "user": username()});
+    let hello = json!({"type": "hello", "name": state.cfg.name, "hostname": hostname(), "version": crate::selfupdate::build_label(), "build": crate::selfupdate::build(), "platform": crate::selfupdate::platform(), "projects": projects, "sessions": sessions, "rdp": rdp, "home": home(), "user": username()});
     stdin.write_all(format!("{hello}\n").as_bytes()).await?;
     stdin.flush().await?;
 
@@ -373,7 +378,12 @@ async fn connect(state: &Arc<State>, out_rx: &Arc<tokio::sync::Mutex<mpsc::Unbou
                     connected = true;
                 }
                 let st = state.clone();
+                let update = msg["update"].clone();
                 tokio::spawn(async move { clone_missing(&st, &msg["projects"]).await });
+                if update.is_object() {
+                    let st = state.clone();
+                    tokio::spawn(async move { self_update(&st, &update).await });
+                }
             }
             "ping" => {
                 let _ = state.out.send(r#"{"type":"pong"}"#.into());
@@ -448,7 +458,24 @@ async fn watch_projects(state: Arc<State>, cfg_path: PathBuf) {
     }
 }
 
-/// After `install-worker.sh --when-idle` replaced the binary: exit (systemd starts the new one) as soon as
+/// The server has a newer build: take it (once at a time).
+async fn self_update(st: &Arc<State>, update: &Value) {
+    static BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if !st.cfg.self_update || BUSY.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let build = update["build"].as_u64().unwrap_or(0);
+    let sha = update["sha"].as_str().unwrap_or("");
+    if build > crate::selfupdate::build() && !sha.is_empty() {
+        eprintln!("the server has a newer harnessr ({build}), downloading");
+        if let Err(e) = crate::selfupdate::update(&st.cfg.remote, build, sha).await {
+            eprintln!("self-update: {e:#}");
+        }
+    }
+    BUSY.store(false, Ordering::SeqCst);
+}
+
+/// After `install-worker.sh --when-idle` or a self-update replaced the binary: exit (systemd starts the new one) as soon as
 /// no agent is in the middle of a turn. Agents that only wait for a prompt end with it.
 async fn restart_when_updated(st: Arc<State>) {
     // Only under systemd, which restarts us.

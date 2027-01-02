@@ -10,7 +10,7 @@
   <div class="desk-card {% if not w.online %}offline{% endif %}">
     <div class="row"><span class="chip {% if w.online %}on{% else %}off{% endif %}"><span class="dot"></span>{% if w.online %}{{ t("w.online") }}{% else %}{{ t("w.offline") }}{% endif %}</span>
       <strong class="grow">{{ w.name }}</strong></div>
-    <p class="small muted">{{ w.hostname }}{% if w.version %} · harnessr {{ w.version }}{% endif %}{% if not w.online and w.last_seen %} · {{ w.last_seen|ago }}{% endif %}</p>
+    <p class="small muted">{{ w.hostname }}{% if w.version %} · harnessr {{ w.version }}{% if w.online %}{% if w.version == server_version %} ✓{% else %} · <span title="{{ t("upd.hint") }}">{{ t("upd.old") }}</span>{% endif %}{% endif %}{% endif %}{% if not w.online and w.last_seen %} · {{ w.last_seen|ago }}{% endif %}</p>
     {% if w.online and w.rdp %}
       <p class="small">🖥 {{ t("desk.rdp_on") }} <code>{{ w.rdp }}</code></p>
       {% if totp_on %}<a class="btn primary" href="/desktops/{{ w.name }}">{{ t("desk.open") }}</a>{% else %}<button class="primary" disabled>{{ t("desk.open") }}</button>{% endif %}

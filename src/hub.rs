@@ -217,7 +217,16 @@ impl Hub {
                 }
             }
         }
-        let _ = tx.send(json!({"type": "welcome", "projects": repos}).to_string());
+        // A newer build of the same binary for the worker to take (older workers ignore it).
+        let mut welcome = json!({"type": "welcome", "projects": repos});
+        let worker_build = hello["build"].as_u64().unwrap_or(0);
+        if worker_build > 0 && worker_build < crate::selfupdate::build() && hello["platform"].as_str() == Some(crate::selfupdate::platform().as_str()) {
+            if let Ok(sha) = crate::selfupdate::exe_sha() {
+                welcome["update"] = json!({"build": crate::selfupdate::build(), "sha": sha});
+                tracing::info!("worker {name} runs an older build: offering the update");
+            }
+        }
+        let _ = tx.send(welcome.to_string());
 
         // Sessions the server thinks are alive but the worker no longer has.
         let alive: Vec<String> = hello["sessions"].as_array().map(|a| a.iter().filter_map(|s| s.as_str().map(String::from)).collect()).unwrap_or_default();

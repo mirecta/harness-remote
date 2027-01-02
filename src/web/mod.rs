@@ -56,6 +56,8 @@ struct PendingLogin {
 }
 
 pub async fn serve(store: Store) -> anyhow::Result<()> {
+    // Hash the binary workers will be offered now, before a deploy may replace the file.
+    let _ = crate::selfupdate::exe_sha();
     let hub = crate::hub::Hub::new(store.clone());
     hub.start().await?;
     let app = App { tpl: Arc::new(render::environment(&store.cfg)), store: store.clone(), hub, mfa_failures: Default::default(), machine_jobs: Default::default(), pending_logins: Default::default(), totp_setups: Default::default() };
